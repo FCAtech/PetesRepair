@@ -40,7 +40,7 @@ Every mode can also search, download, and install Windows updates, and every mod
 - Saved copies: `C:\ProgramData\PetesRepair\Reports`
 - Run logs: `C:\ProgramData\PetesRepair\Logs`
 
-The report includes Disk Cleanup space, direct-delete space, cleanup by profile, total space cleaned, Windows updates found, downloaded, and installed, step results, locked files, and errors. A scheduled task named `Pete's Repair - Open Results` opens the desktop report at the next logon.
+The report includes Disk Cleanup space, direct-delete space, cleanup by profile, total space cleaned, Windows updates found, downloaded, and installed, step results, locked files, and errors. A scheduled task named `Pete's Repair - Open Results` checks for failed Windows updates after the restart, writes each failed KB on its own line in the report and in `failed-updates.txt`, and opens the desktop report at the next logon. If the restart is skipped, that check runs before the script exits.
 
 ## Switches
 

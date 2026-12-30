@@ -181,6 +181,8 @@ $script:RepairRoot = Join-Path $programDataRoot 'PetesRepair'
 $script:LogDirectory = Join-Path $script:RepairRoot 'Logs'
 $script:ReportDirectory = Join-Path $script:RepairRoot 'Reports'
 $script:HelperPath = Join-Path $script:RepairRoot 'Start-WindowsUpdateScan.ps1'
+$script:UpdateCheckPath = Join-Path $script:RepairRoot 'Check-FailedUpdates.ps1'
+$script:UpdateManifestPath = Join-Path $script:RepairRoot 'update-check.json'
 $script:LogFile = $null
 $script:TranscriptFile = $null
 $script:TranscriptStarted = $false
@@ -199,6 +201,8 @@ $script:RepairCmdlet = $null
 $script:ReportWritten = $false
 $script:DesktopHtml = $null
 $script:DesktopLog = $null
+$script:ReportHtml = $null
+$script:FailedUpdateList = $null
 $script:MenuDriven = $false
 $script:ThemeSaved = $false
 $script:OriginalForegroundColor = $null
@@ -218,6 +222,7 @@ $script:Stats = @{
     UpdatesInstalled   = 0
     UpdatesFailed      = 0
     UpdateTitles       = New-Object System.Collections.Generic.List[string]
+    UpdateAttempts     = New-Object System.Collections.Generic.List[object]
     DiskHealth         = New-Object System.Collections.Generic.List[string]
     PendingReboot      = New-Object System.Collections.Generic.List[string]
     WindowsCaption     = ''
@@ -1765,6 +1770,31 @@ function Clear-AllProfileCaches {
     }
 }
 
+# Return the KB labels for one Windows Update, or an empty list when none are named.
+function Get-UpdateKbLabels {
+    param($Update)
+
+    $labels = New-Object System.Collections.Generic.List[string]
+    try {
+        foreach ($id in @($Update.KBArticleIDs)) {
+            $text = [string]$id
+            if (-not [string]::IsNullOrWhiteSpace($text)) {
+                if ($text -notmatch '^KB') { $text = 'KB' + $text }
+                if (-not $labels.Contains($text)) { $labels.Add($text) | Out-Null }
+            }
+        }
+    }
+    catch {
+        # Some updates do not expose KBArticleIDs.
+    }
+
+    if ($labels.Count -eq 0 -and ([string]$Update.Title -match 'KB\d+')) {
+        $labels.Add($Matches[0]) | Out-Null
+    }
+
+    return @($labels)
+}
+
 # Search, download, and install Windows updates, and record the titles and counts.
 function Install-WindowsUpdates {
     if ($script:Settings.SkipWindowsUpdate) {
@@ -1796,12 +1826,18 @@ function Install-WindowsUpdates {
         $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
         foreach ($update in $searchResult.Updates) {
             $title = [string]$update.Title
+            $kbs = @(Get-UpdateKbLabels -Update $update)
             $script:Stats.UpdateTitles.Add($title) | Out-Null
             Write-RepairLog -Message ("Update: {0}" -f $title)
             if (-not $update.EulaAccepted) {
                 $update.AcceptEula()
             }
             [void]$toInstall.Add($update)
+            $script:Stats.UpdateAttempts.Add([pscustomobject]@{
+                Title            = $title
+                KBs              = $kbs
+                ImmediateResult  = 0
+            }) | Out-Null
         }
 
         $downloader = $session.CreateUpdateDownloader()
@@ -1821,18 +1857,26 @@ function Install-WindowsUpdates {
         $failed = 0
         for ($i = 0; $i -lt $toInstall.Count; $i++) {
             $one = $installResult.GetUpdateResult($i)
-            if ($one.ResultCode -eq 2) {
+            $resultCode = [int]$one.ResultCode
+            if ($i -lt $script:Stats.UpdateAttempts.Count) {
+                $script:Stats.UpdateAttempts[$i].ImmediateResult = $resultCode
+            }
+            # 2 succeeded and 3 succeeded with errors. A reboot can still finish those.
+            if ($resultCode -eq 2 -or $resultCode -eq 3) {
                 $installed++
             }
             else {
                 $failed++
-                Write-RepairLog -Message ("Update failed: {0} (result {1}, HRESULT {2})" -f $toInstall.Item($i).Title, $one.ResultCode, $one.HResult) -Level 'WARN'
+                Write-RepairLog -Message ("Update did not finish: {0} (result {1}, HRESULT {2})" -f $toInstall.Item($i).Title, $resultCode, $one.HResult) -Level 'WARN'
             }
         }
         $script:Stats.UpdatesInstalled = $installed
         $script:Stats.UpdatesFailed = $failed
 
-        $detail = 'Found {0}, downloaded {1}, installed {2}, failed {3}.' -f $script:Stats.UpdatesFound, $downloaded, $installed, $failed
+        $detail = 'Found {0}, downloaded {1}, installed {2}, failed before restart {3}.' -f $script:Stats.UpdatesFound, $downloaded, $installed, $failed
+        if (-not $script:Settings.SkipReboot) {
+            $detail = $detail + ' Failed KBs are checked again after the restart.'
+        }
         if ($failed -gt 0) {
             Add-StepResult -Name 'Windows Update' -Status 'WARN' -Detail $detail
         }
@@ -1844,6 +1888,239 @@ function Install-WindowsUpdates {
         Write-RepairError -Context 'Windows Update' -ErrorRecord $_
         Add-StepResult -Name 'Windows Update' -Status 'FAIL' -Detail $_.Exception.Message
     }
+}
+
+# Write the post-restart checker. The main script may already be deleted by then.
+function Write-FailedUpdateChecker {
+    if ($script:Settings.SkipWindowsUpdate -or $script:Stats.UpdateAttempts.Count -eq 0) {
+        return
+    }
+    if ($WhatIfPreference) {
+        Write-RepairLog -Message 'WhatIf: the failed-update checker would be written.'
+        return
+    }
+
+    $checker = @'
+param(
+    [switch]$OpenReport
+)
+
+$ErrorActionPreference = "Continue"
+$manifestPath = Join-Path $env:ProgramData "PetesRepair\update-check.json"
+$logPath = Join-Path $env:ProgramData "PetesRepair\Logs\FailedUpdateCheck.log"
+
+function Write-CheckLog([string]$Message) {
+    $line = "{0} {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Message
+    $folder = Split-Path -Parent $logPath
+    if (-not (Test-Path -LiteralPath $folder)) {
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    }
+    Add-Content -LiteralPath $logPath -Value $line -Encoding ASCII
+}
+
+function Get-JsonList($Value) {
+    if ($null -eq $Value) { return @() }
+    if ($Value -is [string]) { return @($Value) }
+    return @($Value)
+}
+
+function ConvertTo-HtmlText([string]$Text) {
+    if ($null -eq $Text) { return "" }
+    return [System.Net.WebUtility]::HtmlEncode($Text)
+}
+
+function Get-FailedUpdateLabels($Manifest) {
+    $failed = New-Object System.Collections.Generic.List[string]
+    $runStarted = [datetime]$Manifest.RunStarted
+    $history = @()
+    $installedTitles = @()
+    $historyOk = $false
+
+    try {
+        $session = New-Object -ComObject Microsoft.Update.Session
+        $searcher = $session.CreateUpdateSearcher()
+        $count = [int]$searcher.GetTotalHistoryCount()
+        if ($count -gt 0) {
+            $take = [Math]::Min($count, 300)
+            $rawHistory = $searcher.QueryHistory(0, $take)
+            for ($h = 0; $h -lt $rawHistory.Count; $h++) {
+                $history += $rawHistory.Item($h)
+            }
+        }
+        $installed = $searcher.Search("IsInstalled=1 and IsHidden=0")
+        for ($u = 0; $u -lt $installed.Updates.Count; $u++) {
+            $installedTitles += [string]$installed.Updates.Item($u).Title
+        }
+        $historyOk = $true
+    }
+    catch {
+        Write-CheckLog ("Windows Update history could not be read: {0}" -f $_.Exception.Message)
+    }
+
+    foreach ($attempt in @(Get-JsonList $Manifest.Updates)) {
+        $title = [string]$attempt.Title
+        $labels = @(Get-JsonList $attempt.KBs)
+        if ($labels.Count -eq 0) { $labels = @($title) }
+
+        $latest = $null
+        foreach ($entry in $history) {
+            if ($null -eq $entry) { continue }
+            if ([datetime]$entry.Date -lt $runStarted.AddMinutes(-5)) { continue }
+            $entryTitle = [string]$entry.Title
+            $matched = ($entryTitle -eq $title)
+            if (-not $matched) {
+                foreach ($kb in $labels) {
+                    if ($kb -and $entryTitle -like ("*{0}*" -f $kb)) { $matched = $true; break }
+                }
+            }
+            if ($matched) { $latest = $entry; break }
+        }
+
+        $isFailed = $false
+        if ($historyOk -and $null -ne $latest) {
+            $code = [int]$latest.ResultCode
+            if ($code -eq 4 -or $code -eq 5) { $isFailed = $true }
+        }
+        elseif ($historyOk) {
+            $nowInstalled = $false
+            foreach ($installedTitle in $installedTitles) {
+                if ($installedTitle -eq $title) { $nowInstalled = $true; break }
+            }
+            if (-not $nowInstalled) { $isFailed = $true }
+        }
+        else {
+            $immediate = 0
+            [void][int]::TryParse([string]$attempt.ImmediateResult, [ref]$immediate)
+            if ($immediate -ne 2 -and $immediate -ne 3) { $isFailed = $true }
+        }
+
+        if ($isFailed) {
+            foreach ($label in $labels) {
+                if (-not [string]::IsNullOrWhiteSpace($label) -and -not $failed.Contains($label)) {
+                    $failed.Add($label) | Out-Null
+                }
+            }
+            Write-CheckLog ("Failed update: {0}" -f ($labels -join ", "))
+        }
+    }
+
+    return @($failed)
+}
+
+function Update-ReportFile([string]$Path, [string[]]$FailedLabels) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) {
+        return
+    }
+
+    if ($FailedLabels.Count -eq 0) {
+        $block = "<p>No Windows updates failed.</p>"
+    }
+    else {
+        $items = New-Object System.Collections.Generic.List[string]
+        foreach ($label in $FailedLabels) {
+            $items.Add(("<li>{0}</li>" -f (ConvertTo-HtmlText $label))) | Out-Null
+        }
+        $block = "<ul class=`"fail-list`">`r`n" + ($items -join "`r`n") + "`r`n</ul>"
+    }
+
+    $html = Get-Content -LiteralPath $Path -Raw
+    $pattern = "(?s)<!-- FAILED_UPDATES_BEGIN -->.*?<!-- FAILED_UPDATES_END -->"
+    $replacement = "<!-- FAILED_UPDATES_BEGIN -->`r`n$block`r`n<!-- FAILED_UPDATES_END -->"
+    $updated = [regex]::Replace($html, $pattern, $replacement)
+    $updated = [regex]::Replace($updated, "(?s)<!-- FAILED_COUNT_BEGIN -->.*?<!-- FAILED_COUNT_END -->", ("<!-- FAILED_COUNT_BEGIN -->{0}<!-- FAILED_COUNT_END -->" -f $FailedLabels.Count))
+    Set-Content -LiteralPath $Path -Value $updated -Encoding UTF8
+}
+
+if (-not (Test-Path -LiteralPath $manifestPath)) {
+    Write-CheckLog "No update-check manifest was found."
+    exit 0
+}
+
+$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$failedLabels = @(Get-FailedUpdateLabels -Manifest $manifest)
+
+$listPath = [string]$manifest.FailedListPath
+if (-not [string]::IsNullOrWhiteSpace($listPath)) {
+    $listFolder = Split-Path -Parent $listPath
+    if (-not (Test-Path -LiteralPath $listFolder)) {
+        New-Item -ItemType Directory -Path $listFolder -Force | Out-Null
+    }
+    if ($failedLabels.Count -eq 0) {
+        Set-Content -LiteralPath $listPath -Value "No Windows updates failed." -Encoding ASCII
+    }
+    else {
+        Set-Content -LiteralPath $listPath -Value $failedLabels -Encoding ASCII
+    }
+}
+
+foreach ($report in @(Get-JsonList $manifest.Reports)) {
+    try { Update-ReportFile -Path $report -FailedLabels $failedLabels }
+    catch { Write-CheckLog ("Could not update {0}: {1}" -f $report, $_.Exception.Message) }
+}
+
+$summary = "Failed Windows updates: {0}" -f $failedLabels.Count
+Write-CheckLog $summary
+foreach ($label in $failedLabels) {
+    Write-CheckLog $label
+}
+
+if ($OpenReport) {
+    $desktopReport = [string]$manifest.DesktopReport
+    if (-not [string]::IsNullOrWhiteSpace($desktopReport) -and (Test-Path -LiteralPath $desktopReport)) {
+        Start-Process -FilePath $desktopReport
+    }
+}
+'@
+    Set-Content -LiteralPath $script:UpdateCheckPath -Value $checker -Encoding ASCII
+    Write-RepairLog -Message ("Failed-update checker: {0}" -f $script:UpdateCheckPath)
+}
+
+# Save the updates from this run so the checker can name any KB that failed after restart.
+function Write-UpdateCheckManifest {
+    if ($script:Settings.SkipWindowsUpdate -or $script:Stats.UpdateAttempts.Count -eq 0) {
+        return
+    }
+    if ($WhatIfPreference -or -not $script:ReportWritten) {
+        return
+    }
+
+    $updates = @()
+    foreach ($attempt in $script:Stats.UpdateAttempts) {
+        $updates += @{
+            Title            = [string]$attempt.Title
+            KBs              = @($attempt.KBs)
+            ImmediateResult  = [int]$attempt.ImmediateResult
+        }
+    }
+
+    $reports = @()
+    if ($script:DesktopHtml) { $reports += $script:DesktopHtml }
+    if ($script:ReportHtml) { $reports += $script:ReportHtml }
+
+    $manifest = @{
+        RunStarted      = $script:RunStarted.ToString('o')
+        DesktopReport   = [string]$script:DesktopHtml
+        FailedListPath  = [string]$script:FailedUpdateList
+        Reports         = $reports
+        Updates         = $updates
+    }
+    $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $script:UpdateManifestPath -Encoding UTF8
+    Write-RepairLog -Message ("Update check manifest: {0}" -f $script:UpdateManifestPath)
+}
+
+# Run the checker now. Used when the restart is skipped, and safe to repeat after logon.
+function Invoke-FailedUpdateCheck {
+    param([switch]$OpenReport)
+
+    if (-not (Test-Path -LiteralPath $script:UpdateCheckPath)) {
+        return
+    }
+
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $argument = '-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $script:UpdateCheckPath
+    if ($OpenReport) { $argument += ' -OpenReport' }
+    $process = Start-Process -FilePath $powershell -ArgumentList $argument -Wait -PassThru -WindowStyle Hidden
+    Write-RepairLog -Message ("Failed-update check exit code: {0}" -f $process.ExitCode)
 }
 
 # Collect recent disk, file-system, bugcheck, and Windows Update events.
@@ -1965,6 +2242,17 @@ function New-ResultsHtml {
     $browserList = 'None'
     if ($script:Stats.BrowsersFound.Count -gt 0) { $browserList = ($script:Stats.BrowsersFound -join '; ') }
 
+    $failedUpdateNote = 'No updates were installed in this run.'
+    if ($script:Settings.SkipWindowsUpdate) {
+        $failedUpdateNote = 'Windows Update was skipped, so failed updates were not checked.'
+    }
+    elseif ($script:Stats.UpdateAttempts.Count -gt 0 -and -not $script:Settings.SkipReboot) {
+        $failedUpdateNote = 'Failed updates are checked after the restart. Each failed KB is listed on its own line.'
+    }
+    elseif ($script:Stats.UpdateAttempts.Count -gt 0) {
+        $failedUpdateNote = 'Failed updates are checked when this report is written, because the restart was skipped.'
+    }
+
     $html = @"
 <!DOCTYPE html>
 <html lang="en">
@@ -2064,6 +2352,8 @@ function New-ResultsHtml {
     tr.fail td:nth-child(2) { color: var(--fail); font-weight: 600; }
     ul { margin: 0 0 12px; padding-left: 18px; }
     li { margin: 0 0 6px; }
+    h3 { margin: 16px 0 8px; color: var(--strong); font-size: 16px; font-weight: 600; }
+    ul.fail-list li { color: var(--fail); font-weight: 600; }
     footer {
       padding: 8px 24px 28px;
       color: var(--muted);
@@ -2128,10 +2418,14 @@ $($stepRows.ToString())
     </section>
     <section>
       <h2>Windows updates</h2>
-      <p>Found $($script:Stats.UpdatesFound), downloaded $($script:Stats.UpdatesDownloaded), installed $($script:Stats.UpdatesInstalled), failed $($script:Stats.UpdatesFailed).</p>
+      <p>Found $($script:Stats.UpdatesFound), downloaded $($script:Stats.UpdatesDownloaded), installed $($script:Stats.UpdatesInstalled), failed <!-- FAILED_COUNT_BEGIN -->$($script:Stats.UpdatesFailed)<!-- FAILED_COUNT_END -->.</p>
       <ul>
 $($updateRows.ToString())
       </ul>
+      <h3>Failed updates</h3>
+      <!-- FAILED_UPDATES_BEGIN -->
+      <p>$(ConvertTo-HtmlText $failedUpdateNote)</p>
+      <!-- FAILED_UPDATES_END -->
     </section>
     <section>
       <h2>Locked items</h2>
@@ -2175,8 +2469,10 @@ function Write-ResultsReport {
         $html = New-ResultsHtml
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         $reportHtml = Join-Path $script:ReportDirectory ("PetesRepair-{0}.html" -f $stamp)
+        $script:ReportHtml = $reportHtml
         $script:DesktopHtml = Join-Path $desktop $script:Settings.ResultsFileName
         $script:DesktopLog = Join-Path $desktop 'PetesRepair-log.txt'
+        $script:FailedUpdateList = Join-Path $desktop 'failed-updates.txt'
         $reportLog = Join-Path $script:ReportDirectory ("PetesRepair-{0}-log.txt" -f $stamp)
 
         Set-Content -LiteralPath $reportHtml -Value $html -Encoding UTF8
@@ -2217,7 +2513,8 @@ function Write-ResultsReport {
 
 # Schedule the HTML report to open the next time this user logs on.
 function Register-ReportOpenTask {
-    if ($script:Settings.SkipOpenReportOnLogon) {
+    $checkAfterLogon = (Test-Path -LiteralPath $script:UpdateCheckPath) -and (Test-Path -LiteralPath $script:UpdateManifestPath) -and -not $script:Settings.SkipReboot
+    if ($script:Settings.SkipOpenReportOnLogon -and -not $checkAfterLogon) {
         Add-StepResult -Name 'Open report at logon' -Status 'SKIP' -Detail 'Skipped by setting.'
         return
     }
@@ -2225,7 +2522,14 @@ function Register-ReportOpenTask {
         Add-StepResult -Name 'Open report at logon' -Status 'WARN' -Detail 'The HTML report was not written, so no logon task was created.'
         return
     }
-    if (-not $script:RepairCmdlet.ShouldProcess($script:ReportTaskName, 'Open results.html at the next logon')) {
+    $taskAction = 'Open results.html at the next logon'
+    if ($checkAfterLogon) {
+        $taskAction = 'Check failed Windows updates, then open results.html at the next logon'
+        if ($script:Settings.SkipOpenReportOnLogon) {
+            $taskAction = 'Check failed Windows updates at the next logon'
+        }
+    }
+    if (-not $script:RepairCmdlet.ShouldProcess($script:ReportTaskName, $taskAction)) {
         Add-StepResult -Name 'Open report at logon' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
         return
     }
@@ -2243,13 +2547,31 @@ function Register-ReportOpenTask {
             Write-RepairLog -Message 'Could not read the logged-on user for the report task.' -Level 'WARN'
         }
 
-        $argument = '/c start "" "{0}"' -f $script:DesktopHtml
-        $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument $argument
+        $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        if ((Test-Path -LiteralPath $script:UpdateCheckPath) -and (Test-Path -LiteralPath $script:UpdateManifestPath)) {
+            $argument = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $script:UpdateCheckPath
+            if (-not $script:Settings.SkipOpenReportOnLogon) {
+                $argument += ' -OpenReport'
+            }
+            $action = New-ScheduledTaskAction -Execute $powershell -Argument $argument
+        }
+        else {
+            $argument = '/c start "" "{0}"' -f $script:DesktopHtml
+            $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument $argument
+        }
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
-        $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive
+        $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Highest
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
         Register-ScheduledTask -TaskName $script:ReportTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-        Add-StepResult -Name 'Open report at logon' -Status 'OK' -Detail ("{0} will open when {1} logs on." -f $script:DesktopHtml, $userId)
+        if ($checkAfterLogon -and $script:Settings.SkipOpenReportOnLogon) {
+            Add-StepResult -Name 'Open report at logon' -Status 'OK' -Detail ("Failed updates will be checked when {0} logs on. The report will not open automatically." -f $userId)
+        }
+        elseif ($checkAfterLogon) {
+            Add-StepResult -Name 'Open report at logon' -Status 'OK' -Detail ("Failed updates will be checked, then {0} will open when {1} logs on." -f $script:DesktopHtml, $userId)
+        }
+        else {
+            Add-StepResult -Name 'Open report at logon' -Status 'OK' -Detail ("{0} will open when {1} logs on." -f $script:DesktopHtml, $userId)
+        }
     }
     catch {
         Write-RepairError -Context 'Open report at logon' -ErrorRecord $_
@@ -2614,9 +2936,14 @@ try {
 
     Install-WindowsUpdates
     Write-RunSummary
+    Write-FailedUpdateChecker
     $reportOk = Write-ResultsReport
     if (-not $reportOk -and -not $WhatIfPreference) {
         Write-RepairLog -Message 'The HTML report could not be written. The script will stay on disk.' -Level 'ERROR'
+    }
+    Write-UpdateCheckManifest
+    if ($script:Settings.SkipReboot) {
+        Invoke-FailedUpdateCheck
     }
     Register-ReportOpenTask
     Start-SystemDiskCheck
