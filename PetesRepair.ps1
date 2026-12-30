@@ -1,53 +1,71 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Generic Windows repair for Windows PowerShell 5.1.
+    Pete's Repair - Windows cleanup and repair for Windows PowerShell 5.1.
 
 .DESCRIPTION
-    Elevates if needed, then runs one of three modes:
-      Repair   - disk cleanup, spooler and Windows Update reset, DISM, SFC
-      Full     - Repair, plus every profile cache, browser caches, and a diagnostics report
-      Toolkit  - Full, plus component-store cleanup, network reset, WMI check, Store repair,
-                 Search rebuild, Group Policy refresh, and browser sign-in data removal
+    Copyright (c) 2026 Harold Neel
 
-    Every mode schedules chkdsk /f /r on the system drive, restarts in 15 seconds,
-    and deletes this script. Logs and reports stay in C:\ProgramData\GenericRepair.
+    Pete's Repair cleans and repairs a Windows PC. It is one script. If it is
+    not already running as administrator, it relaunches itself elevated. Windows
+    may still show the UAC prompt, because a normal process cannot become
+    administrator without that approval.
 
-.PARAMETER Mode
-    Repair, Full, or Toolkit. When omitted, the script asks.
+    Run the file with no mode switch to choose a mode from the menu:
+        Repair   Disk Cleanup, print spooler, Windows Update cache, DISM, SFC
+        Full     Repair, every profile cache, browser caches, diagnostics report
+        Toolkit  Full, component store, network reset, WMI, Store, Search,
+                 Group Policy, and browser cookies and saved sessions
+
+    Pass a mode switch to skip the menu:
+        -Repair
+        -Full
+        -Toolkit
+
+    Every mode schedules chkdsk /f /r on the system drive, restarts in
+    15 seconds, and deletes this script. Logs and reports stay in
+    C:\ProgramData\PetesRepair. Copy the script before you run it.
+
+.PARAMETER Repair
+    Run Repair mode and skip the menu.
+
+.PARAMETER Full
+    Run Full mode and skip the menu.
+
+.PARAMETER Toolkit
+    Run Toolkit mode and skip the menu.
 
 .PARAMETER ResetBase
-    After component-store cleanup, run DISM /ResetBase. This prevents uninstalling
-    updates that are already installed.
+    Run DISM /ResetBase. This prevents uninstalling updates that are already installed.
 
 .PARAMETER ClearSignInData
-    Remove browser cookies and saved sessions even when Mode is not Toolkit.
-
-.PARAMETER Unattended
-    Do not prompt. Mode must be supplied.
+    Remove browser cookies and saved sessions even when the mode is not Toolkit.
 
 .EXAMPLE
-    .\GenericRepair.ps1
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1
 
 .EXAMPLE
-    .\GenericRepair.ps1 -Mode Full -Unattended
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Full
+
+.EXAMPLE
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Toolkit -ResetBase
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [ValidateSet('Repair', 'Full', 'Toolkit')]
-    [string]$Mode,
+    # Mode switches skip the menu. Use only one of these.
+    [switch]$Repair,
+    [switch]$Full,
+    [switch]$Toolkit,
 
+    # Optional extras. These can be combined with a mode switch or chosen after the menu.
     [switch]$ResetBase,
-
-    [switch]$ClearSignInData,
-
-    [switch]$Unattended
+    [switch]$ClearSignInData
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Continue'
 
-$script:RepairRoot = Join-Path $env:ProgramData 'GenericRepair'
+$script:RepairRoot = Join-Path $env:ProgramData 'PetesRepair'
 $script:LogDirectory = Join-Path $script:RepairRoot 'Logs'
 $script:ReportDirectory = Join-Path $script:RepairRoot 'Reports'
 $script:HelperPath = Join-Path $script:RepairRoot 'Start-WindowsUpdateScan.ps1'
@@ -55,13 +73,14 @@ $script:LogFile = $null
 $script:TranscriptStarted = $false
 $script:StepResults = New-Object System.Collections.Generic.List[object]
 $script:RunStarted = Get-Date
-$script:SelectedMode = $Mode
+$script:SelectedMode = ''
 $script:SystemDrive = $env:SystemDrive
 $script:FreeBytesBefore = $null
 $script:LegacyTaskName = 'Check and Install Windows Updates on Reboot'
-$script:UpdateTaskName = 'Generic Repair - Check for Windows Updates at Startup'
+$script:UpdateTaskName = 'Pete''s Repair - Check for Windows Updates at Startup'
 $script:RepairCmdlet = $null
 
+# Write one line to the console and to the run log.
 function Write-RepairLog {
     param(
         [Parameter(Mandatory = $true)]
@@ -84,6 +103,7 @@ function Write-RepairLog {
     }
 }
 
+# Record the outcome of one repair step for the summary and the report.
 function Add-StepResult {
     param(
         [string]$Name,
@@ -104,12 +124,14 @@ function Add-StepResult {
     Write-RepairLog -Message ("{0}: {1} - {2}" -f $Name, $Status, $Detail) -Level $level
 }
 
+# Return true when this process already has administrator rights.
 function Test-IsAdministrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# Rebuild the original switches so the elevated copy runs the same mode.
 function Get-RelaunchArgumentList {
     $parts = New-Object System.Collections.Generic.List[string]
     $parts.Add('-NoProfile') | Out-Null
@@ -134,37 +156,42 @@ function Get-RelaunchArgumentList {
         }
     }
 
-    if ($WhatIfPreference) {
+    # Keep -WhatIf on the elevated copy. Skip it when the bound parameters already included it.
+    if ($WhatIfPreference -and -not $PSBoundParameters.ContainsKey('WhatIf')) {
         $parts.Add('-WhatIf') | Out-Null
     }
 
     return ($parts -join ' ')
 }
 
+# Elevate without a script prompt. Windows UAC still appears when needed.
 function Request-Elevation {
+    # Already elevated: continue in this process.
     if (Test-IsAdministrator) {
         return
     }
 
-    Write-Host 'Administrator rights are required. Requesting elevation...'
+    # Relaunch this same file as administrator. The script does not ask first.
+    # Windows shows UAC when the current process is not elevated.
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     try {
         $process = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList (Get-RelaunchArgumentList) -Wait -PassThru
         exit $process.ExitCode
     }
     catch {
-        Write-Host 'Elevation was declined or failed. The repair did not run.'
+        Write-Host 'Windows did not grant administrator rights. The repair did not run.'
         exit 3
     }
 }
 
+# Create the log folders and start a transcript for this run.
 function Initialize-RepairLogging {
     New-Item -ItemType Directory -Path $script:LogDirectory -Force | Out-Null
     New-Item -ItemType Directory -Path $script:ReportDirectory -Force | Out-Null
 
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $script:LogFile = Join-Path $script:LogDirectory ("GenericRepair-{0}.log" -f $stamp)
-    $transcript = Join-Path $script:LogDirectory ("GenericRepair-{0}-transcript.txt" -f $stamp)
+    $script:LogFile = Join-Path $script:LogDirectory ("PetesRepair-{0}.log" -f $stamp)
+    $transcript = Join-Path $script:LogDirectory ("PetesRepair-{0}-transcript.txt" -f $stamp)
 
     try {
         Start-Transcript -LiteralPath $transcript -Force | Out-Null
@@ -174,22 +201,30 @@ function Initialize-RepairLogging {
         $script:TranscriptStarted = $false
     }
 
-    Write-RepairLog -Message 'Generic Repair started.' -Level 'STEP'
+    Write-RepairLog -Message 'Pete''s Repair started.' -Level 'STEP'
     Write-RepairLog -Message ("Log file: {0}" -f $script:LogFile)
     Write-RepairLog -Message ("PowerShell: {0}" -f $PSVersionTable.PSVersion)
     Write-RepairLog -Message ("User: {0}" -f [Security.Principal.WindowsIdentity]::GetCurrent().Name)
 }
 
+# Use -Repair, -Full, or -Toolkit when present. Otherwise show the menu.
 function Select-RepairMode {
-    if (-not [string]::IsNullOrWhiteSpace($script:SelectedMode)) {
+    # A mode switch skips the menu. -Full, -Repair, and -Toolkit are case-insensitive.
+    $chosen = @()
+    if ($Repair) { $chosen += 'Repair' }
+    if ($Full) { $chosen += 'Full' }
+    if ($Toolkit) { $chosen += 'Toolkit' }
+
+    if ($chosen.Count -gt 1) {
+        Write-RepairLog -Message 'Use only one mode switch: -Repair, -Full, or -Toolkit.' -Level 'ERROR'
+        exit 2
+    }
+    if ($chosen.Count -eq 1) {
+        $script:SelectedMode = $chosen[0]
         return
     }
 
-    if ($Unattended) {
-        Write-RepairLog -Message 'Unattended runs require -Mode Repair, -Mode Full, or -Mode Toolkit.' -Level 'ERROR'
-        exit 2
-    }
-
+    # No mode switch was passed, so ask which repair to run.
     Write-Host ''
     Write-Host 'Pete''s Repair'
     Write-Host '1  Repair   Disk cleanup, print spooler, Windows Update, DISM, and SFC'
@@ -199,6 +234,7 @@ function Select-RepairMode {
     Write-Host ''
     Write-Host 'Every mode schedules chkdsk /f /r, restarts in 15 seconds, and deletes this script.'
     Write-Host 'Copy the script first if you want to keep it.'
+    Write-Host 'To skip this menu next time, start the script with -Repair, -Full, or -Toolkit.'
     Write-Host ''
 
     while ($true) {
@@ -216,6 +252,7 @@ function Select-RepairMode {
     }
 }
 
+# Read free space on the system drive.
 function Get-SystemDriveFreeBytes {
     $driveName = $script:SystemDrive.TrimEnd(':')
     $drive = Get-PSDrive -Name $driveName -ErrorAction SilentlyContinue
@@ -225,6 +262,7 @@ function Get-SystemDriveFreeBytes {
     return [int64]$drive.Free
 }
 
+# Format a byte count for the log.
 function Format-ByteSize {
     param([Nullable[int64]]$Bytes)
 
@@ -242,6 +280,7 @@ function Format-ByteSize {
     return ('{0:N0} bytes' -f $value)
 }
 
+# Collect reasons Windows already expects a restart.
 function Test-PendingReboot {
     $reasons = New-Object System.Collections.Generic.List[string]
 
@@ -264,6 +303,7 @@ function Test-PendingReboot {
     return $reasons
 }
 
+# Record Windows version, free space, pending restart, and disk health.
 function Invoke-Preflight {
     Write-RepairLog -Message 'Running preflight checks.' -Level 'STEP'
 
@@ -303,6 +343,7 @@ function Invoke-Preflight {
     }
 }
 
+# Create a restore point before the repair changes the PC.
 function New-RepairRestorePoint {
     if (-not $script:RepairCmdlet.ShouldProcess($env:COMPUTERNAME, 'Create a restore point')) {
         Add-StepResult -Name 'Restore point' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -318,10 +359,11 @@ function New-RepairRestorePoint {
     }
 }
 
+# Write the startup scan helper that remains after this script deletes itself.
 function Write-UpdateScanHelper {
     $helper = @'
 $ErrorActionPreference = "Continue"
-$logDir = Join-Path $env:ProgramData "GenericRepair\Logs"
+$logDir = Join-Path $env:ProgramData "PetesRepair\Logs"
 if (-not (Test-Path -LiteralPath $logDir)) {
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 }
@@ -350,6 +392,7 @@ catch {
     Set-Content -LiteralPath $script:HelperPath -Value $helper -Encoding ASCII
 }
 
+# Replace the old wuauclt startup task with a scan that works on current Windows.
 function Register-UpdateScanTask {
     if (-not $script:RepairCmdlet.ShouldProcess($script:UpdateTaskName, 'Replace the startup Windows Update scan task')) {
         Add-StepResult -Name 'Update scan task' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -375,6 +418,7 @@ function Register-UpdateScanTask {
     }
 }
 
+# Remove leftover Disk Cleanup StateFlags0001 values before setting new ones.
 function Clear-DiskCleanupFlags {
     $volumeCaches = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches'
     if (-not (Test-Path -LiteralPath $volumeCaches)) {
@@ -386,6 +430,7 @@ function Clear-DiskCleanupFlags {
     }
 }
 
+# Mark the Disk Cleanup handlers that exist on this PC.
 function Set-DiskCleanupFlags {
     param([string[]]$Handlers)
 
@@ -404,6 +449,7 @@ function Set-DiskCleanupFlags {
     return $setCount
 }
 
+# Wait for cleanmgr to exit. Do not kill it.
 function Wait-DiskCleanup {
     $deadline = (Get-Date).AddMinutes(60)
     Start-Sleep -Seconds 3
@@ -417,6 +463,7 @@ function Wait-DiskCleanup {
     return $false
 }
 
+# Run Disk Cleanup for the selected handlers and wait for it to finish.
 function Invoke-DiskCleanup {
     param(
         [string]$Label,
@@ -454,6 +501,7 @@ function Invoke-DiskCleanup {
     }
 }
 
+# Stop a service and wait until it reports Stopped.
 function Stop-RepairService {
     param([string]$Name)
 
@@ -478,6 +526,7 @@ function Stop-RepairService {
     }
 }
 
+# Start a service and wait until it reports Running.
 function Start-RepairService {
     param([string]$Name)
 
@@ -499,6 +548,7 @@ function Start-RepairService {
     }
 }
 
+# Rename a locked cache folder so Windows can recreate it.
 function Rename-RepairFolder {
     param([string]$Path)
 
@@ -522,6 +572,7 @@ function Rename-RepairFolder {
     }
 }
 
+# Stop the spooler, delete queued jobs, and start the spooler again.
 function Clear-PrintSpooler {
     if (-not $script:RepairCmdlet.ShouldProcess('Print Spooler', 'Stop the spooler, clear queued jobs, and start it again')) {
         Add-StepResult -Name 'Print spooler' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -556,6 +607,7 @@ function Clear-PrintSpooler {
     }
 }
 
+# Stop update services, rename the update caches, and start the services again.
 function Reset-WindowsUpdateCache {
     if (-not $script:RepairCmdlet.ShouldProcess('Windows Update', 'Stop update services and rename SoftwareDistribution and catroot2')) {
         Add-StepResult -Name 'Windows Update reset' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -593,6 +645,7 @@ function Reset-WindowsUpdateCache {
     }
 }
 
+# Run a Windows program, log its output, and record the exit code.
 function Invoke-NativeCommand {
     param(
         [string]$FilePath,
@@ -622,6 +675,7 @@ function Invoke-NativeCommand {
     return $code
 }
 
+# Check the component store, then repair it with DISM RestoreHealth.
 function Invoke-ComponentRepair {
     if (-not $script:RepairCmdlet.ShouldProcess('Windows component store', 'Run DISM CheckHealth and RestoreHealth')) {
         Add-StepResult -Name 'DISM' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -640,6 +694,7 @@ function Invoke-ComponentRepair {
     }
 }
 
+# Scan and repair protected system files with SFC.
 function Invoke-SystemFileCheck {
     if (-not $script:RepairCmdlet.ShouldProcess('System files', 'Run sfc /scannow')) {
         Add-StepResult -Name 'SFC' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -675,6 +730,7 @@ function Invoke-SystemFileCheck {
     }
 }
 
+# Find real user profiles and service profiles from ProfileList.
 function Get-RepairProfiles {
     $profiles = New-Object System.Collections.Generic.List[object]
     $listPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
@@ -721,6 +777,7 @@ function Get-RepairProfiles {
     return $profiles
 }
 
+# Delete folder contents and skip junctions so cleanup stays inside the folder.
 function Remove-DirectoryContents {
     param([string]$Path)
 
@@ -746,6 +803,7 @@ function Remove-DirectoryContents {
     return [pscustomobject]@{ Removed = $removed; Failed = $failed; Missing = $false }
 }
 
+# Delete files that match one name pattern.
 function Remove-MatchingFiles {
     param(
         [string]$Path,
@@ -771,6 +829,7 @@ function Remove-MatchingFiles {
     return [pscustomobject]@{ Removed = $removed; Failed = $failed }
 }
 
+# Clear temp, Windows cache, dumps, shader caches, and thumbnail caches for one profile.
 function Clear-OneProfileCache {
     param($UserProfile)
 
@@ -804,6 +863,7 @@ function Clear-OneProfileCache {
     return [pscustomobject]@{ Removed = $removed; Failed = $failed }
 }
 
+# Return the Chromium-family browser data folders for one profile.
 function Get-ChromiumUserDataRoots {
     param([string]$LocalAppData)
 
@@ -816,6 +876,7 @@ function Get-ChromiumUserDataRoots {
     )
 }
 
+# Return browser profile folders such as Default and Profile 1.
 function Get-BrowserProfileDirectories {
     param([string]$UserDataRoot)
 
@@ -836,6 +897,7 @@ function Get-BrowserProfileDirectories {
     return $found
 }
 
+# Clear browser cache folders and leave bookmarks, passwords, history, and downloads.
 function Clear-BrowserCaches {
     param($UserProfile)
 
@@ -878,6 +940,7 @@ function Clear-BrowserCaches {
     return [pscustomobject]@{ Removed = $removed; Failed = $failed }
 }
 
+# Delete one file or folder when it exists.
 function Remove-FileIfPresent {
     param([string]$Path)
 
@@ -894,6 +957,7 @@ function Remove-FileIfPresent {
     }
 }
 
+# Remove cookies and saved sessions. This signs the browsers out of websites.
 function Clear-BrowserSignInData {
     param($UserProfile)
 
@@ -949,6 +1013,7 @@ function Clear-BrowserSignInData {
     return [pscustomobject]@{ Removed = $removed; Failed = $failed }
 }
 
+# Clear caches for every profile, plus Windows temp and error-report leftovers.
 function Clear-AllProfileCaches {
     param([switch]$IncludeSignInData)
 
@@ -1019,6 +1084,7 @@ function Clear-AllProfileCaches {
     }
 }
 
+# Collect recent disk, file-system, bugcheck, and Windows Update events.
 function Get-RecentRepairEvents {
     $start = (Get-Date).AddDays(-7)
     $queries = @(
@@ -1051,6 +1117,7 @@ function Get-RecentRepairEvents {
     return $events
 }
 
+# Save a text report for Full and Toolkit runs.
 function Write-DiagnosticsReport {
     param([string]$Phase)
 
@@ -1059,7 +1126,7 @@ function Write-DiagnosticsReport {
     }
 
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $path = Join-Path $script:ReportDirectory ("GenericRepair-{0}-{1}.txt" -f $Phase, $stamp)
+    $path = Join-Path $script:ReportDirectory ("PetesRepair-{0}-{1}.txt" -f $Phase, $stamp)
     $os = Get-CimInstance -ClassName Win32_OperatingSystem
     $freeNow = Get-SystemDriveFreeBytes
     $pending = @(Test-PendingReboot)
@@ -1113,6 +1180,7 @@ function Write-DiagnosticsReport {
     return $path
 }
 
+# Analyze and clean the component store. ResetBase runs only when requested.
 function Invoke-ComponentStoreCleanup {
     if (-not $script:RepairCmdlet.ShouldProcess('Component store', 'Analyze and clean up superseded components')) {
         Add-StepResult -Name 'Component store cleanup' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -1128,6 +1196,7 @@ function Invoke-ComponentStoreCleanup {
     }
 }
 
+# Reset Winsock and TCP/IP and flush DNS. The restart finishes the reset.
 function Invoke-NetworkReset {
     if (-not $script:RepairCmdlet.ShouldProcess('Network stack', 'Reset Winsock and TCP/IP, then flush DNS')) {
         Add-StepResult -Name 'Network reset' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -1145,6 +1214,7 @@ function Invoke-NetworkReset {
     }
 }
 
+# Verify the WMI repository and salvage it only when verification fails.
 function Invoke-WmiRepair {
     if (-not $script:RepairCmdlet.ShouldProcess('WMI repository', 'Verify the repository and salvage it if verification fails')) {
         Add-StepResult -Name 'WMI' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -1177,6 +1247,7 @@ function Invoke-WmiRepair {
     }
 }
 
+# Re-register installed Microsoft Store apps.
 function Invoke-StoreRepair {
     if (-not $script:RepairCmdlet.ShouldProcess('Microsoft Store apps', 'Re-register installed Store apps')) {
         Add-StepResult -Name 'Store repair' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -1219,6 +1290,7 @@ function Invoke-StoreRepair {
     }
 }
 
+# Remove the Windows Search index so it rebuilds.
 function Invoke-SearchRebuild {
     if (-not $script:RepairCmdlet.ShouldProcess('Windows Search', 'Rebuild the search index')) {
         Add-StepResult -Name 'Search rebuild' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -1256,6 +1328,7 @@ function Invoke-SearchRebuild {
     }
 }
 
+# Refresh Group Policy.
 function Invoke-PolicyRefresh {
     if (-not $script:RepairCmdlet.ShouldProcess('Group Policy', 'Run gpupdate /force')) {
         Add-StepResult -Name 'Group Policy refresh' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -1266,6 +1339,7 @@ function Invoke-PolicyRefresh {
     Invoke-NativeCommand -FilePath $gpupdate -ArgumentList @('/force') -Name 'Group Policy refresh' -SuccessCodes @(0) | Out-Null
 }
 
+# Schedule chkdsk /f /r on the system drive for the coming restart.
 function Start-SystemDiskCheck {
     if (-not $script:RepairCmdlet.ShouldProcess($script:SystemDrive, 'Schedule chkdsk /f /r')) {
         Add-StepResult -Name 'CHKDSK' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
@@ -1294,6 +1368,7 @@ function Start-SystemDiskCheck {
     }
 }
 
+# Print the step results and free-space change.
 function Write-RunSummary {
     Write-Host ''
     Write-RepairLog -Message 'Repair summary' -Level 'STEP'
@@ -1307,32 +1382,26 @@ function Write-RunSummary {
     Write-RepairLog -Message ('Elapsed: {0}' -f ((Get-Date) - $script:RunStarted))
 }
 
+# Delete this script after the run, matching the original batch file.
 function Remove-RepairScript {
     if ($WhatIfPreference) {
         Write-RepairLog -Message 'WhatIf: the script would be deleted after the run.'
         return
     }
 
-    $targets = New-Object System.Collections.Generic.List[string]
+    # Delete only this script. Logs, reports, and the startup scan helper stay in ProgramData.
     if ($PSCommandPath) {
-        $targets.Add($PSCommandPath) | Out-Null
-        $launcher = [IO.Path]::ChangeExtension($PSCommandPath, '.cmd')
-        if (Test-Path -LiteralPath $launcher) {
-            $targets.Add($launcher) | Out-Null
-        }
-    }
-
-    foreach ($target in $targets) {
         try {
-            Remove-Item -LiteralPath $target -Force -ErrorAction Stop
-            Write-RepairLog -Message ("Deleted {0}" -f $target)
+            Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction Stop
+            Write-RepairLog -Message ("Deleted {0}" -f $PSCommandPath)
         }
         catch {
-            Write-RepairLog -Message ("Could not delete {0}: {1}" -f $target, $_.Exception.Message) -Level 'WARN'
+            Write-RepairLog -Message ("Could not delete {0}: {1}" -f $PSCommandPath, $_.Exception.Message) -Level 'WARN'
         }
     }
 }
 
+# Restart in 15 seconds.
 function Start-RepairRestart {
     if ($WhatIfPreference) {
         Write-RepairLog -Message 'WhatIf: the computer would restart in 15 seconds.'
@@ -1344,6 +1413,7 @@ function Start-RepairRestart {
     & $shutdown /r /t 15 /c "Pete's Repair finished. Restarting in 15 seconds."
 }
 
+# Run the original repair flow: update task, cleanup, spooler, Windows Update, DISM, SFC.
 function Invoke-RepairMode {
     $firstHandlers = @(
         'Active Setup Temp Folders',
@@ -1375,11 +1445,13 @@ function Invoke-RepairMode {
     Invoke-SystemFileCheck
 }
 
+# Add profile caches, browser caches, and sign-in cleanup when Toolkit or -ClearSignInData is set.
 function Invoke-FullExtras {
     $includeSignIn = $ClearSignInData -or ($script:SelectedMode -eq 'Toolkit')
     Clear-AllProfileCaches -IncludeSignInData:$includeSignIn
 }
 
+# Run the extra Toolkit repairs after Full mode.
 function Invoke-ToolkitExtras {
     Invoke-ComponentStoreCleanup
     Invoke-StoreRepair
@@ -1390,6 +1462,7 @@ function Invoke-ToolkitExtras {
 }
 
 # --- main ---
+# Refuse to run anywhere except Windows. Elevation happens before any repair step.
 
 if ($env:OS -ne 'Windows_NT') {
     Write-Host 'This script runs on Windows in Windows PowerShell 5.1.'
