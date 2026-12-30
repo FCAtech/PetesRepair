@@ -54,6 +54,12 @@
 .PARAMETER IncludeDriverUpdates
     Include driver updates when installing Windows updates.
 
+.PARAMETER IncludeFeatureUpdates
+    Also install Windows feature updates, which upgrade the Windows version and take much longer.
+
+.PARAMETER DismSource
+    Repair source for DISM, such as WIM:D:\sources\install.wim:1. Default: Windows Update.
+
 .PARAMETER ResetBase
     Run DISM /ResetBase. Installed updates can no longer be uninstalled.
 
@@ -189,6 +195,10 @@ param(
     [switch]$InstallUpdates,
     # Include driver updates when installing Windows updates.
     [switch]$IncludeDriverUpdates,
+    # Also install Windows feature updates, which upgrade the Windows version and take much longer.
+    [switch]$IncludeFeatureUpdates,
+    # Repair source for DISM, such as WIM:D:\sources\install.wim:1. Default: Windows Update.
+    [string]$DismSource,
     # Run DISM /ResetBase. Installed updates can no longer be uninstalled.
     [switch]$ResetBase,
     # Remove browser cookies and saved sessions in any mode.
@@ -265,11 +275,18 @@ $ErrorActionPreference = 'Continue'
 $WarningPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 
+# A module path inherited from PowerShell 7 makes built-in Windows PowerShell modules fail to load.
+if ($PSVersionTable.PSEdition -eq 'Desktop' -and $env:PSModulePath) {
+    $systemModules = Join-Path $PSHOME 'Modules'
+    $otherModules = @($env:PSModulePath -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $systemModules -and $_ -notmatch '\\PowerShell\\(\d[^\\]*\\)?Modules' })
+    $env:PSModulePath = (@($systemModules) + $otherModules) -join ';'
+}
+
 # Inside a function $PSBoundParameters holds that function's own values, so keep the script's here.
 $script:BoundParameters = @{}
 foreach ($boundKey in @($PSBoundParameters.Keys)) { $script:BoundParameters[$boundKey] = $PSBoundParameters[$boundKey] }
 
-$script:Version = '6.1'
+$script:Version = '6.2'
 $script:Copyright = 'Copyright (c) 2026 Harold Neel'
 $programDataRoot = $env:ProgramData
 if ([string]::IsNullOrWhiteSpace($programDataRoot)) {
@@ -301,6 +318,8 @@ $script:ReportWritten = $false
 $script:DesktopHtml = $null
 $script:DesktopLog = $null
 $script:RestorePointCreated = $false
+$script:DismRepairFailed = $false
+$script:LastCommandText = ''
 $script:TextColor = 'Cyan'
 $script:SavedColors = $null
 $script:ProgressWidth = 0
@@ -334,6 +353,8 @@ $script:Stats = @{
 $script:Settings = @{
     InstallUpdates               = $false
     IncludeDriverUpdates         = $false
+    IncludeFeatureUpdates        = $false
+    DismSource                   = ''
     ResetBase                    = $false
     ClearSignInData              = $false
     LogDirectory                 = $script:LogDirectory
@@ -646,6 +667,8 @@ Every other mode starts right away. Pass a mode switch to skip the menu.
   -ExtendedFull                  Run Extended Full mode: Toolkit plus Windows updates and the five-stage disk check.
   -InstallUpdates                Search, download, and install Windows updates in any mode.
   -IncludeDriverUpdates          Include driver updates when installing Windows updates.
+  -IncludeFeatureUpdates         Also install Windows feature updates, which upgrade the Windows version and take much longer.
+  -DismSource <text>             Repair source for DISM, such as WIM:D:\sources\install.wim:1. Default: Windows Update.
   -ResetBase                     Run DISM /ResetBase. Installed updates can no longer be uninstalled.
   -ClearSignInData               Remove browser cookies and saved sessions in any mode.
   -LogDirectory <text>           Folder for the run log. Default: C:\ProgramData\PetesRepair\Logs
@@ -744,7 +767,7 @@ function Test-Bound {
 # Copy command-line values into the settings table.
 function Import-BoundSettings {
     foreach ($name in @(
-        'InstallUpdates', 'IncludeDriverUpdates', 'ResetBase', 'ClearSignInData',
+        'InstallUpdates', 'IncludeDriverUpdates', 'IncludeFeatureUpdates', 'DismSource', 'ResetBase', 'ClearSignInData',
         'LogDirectory', 'ReportDirectory', 'DesktopDirectory', 'ResultsFileName',
         'TextColor', 'StartupPauseSeconds', 'RebootDelaySeconds', 'SkipReboot',
         'SkipChkdsk', 'ChkdskFixOnly', 'ChkdskFullScan', 'KeepScript',
@@ -838,7 +861,18 @@ namespace PetesRepair
             char[] buffer = new char[512];
             try
             {
-                StreamReader reader = new StreamReader(stream, encoding, false, 1024);
+                // SFC usually writes UTF-16. Fall back to the console encoding if it does not.
+                byte[] head = new byte[512];
+                int got = stream.Read(head, 0, head.Length);
+                if (got <= 0) return;
+                if (got == 1)
+                {
+                    int more = stream.Read(head, 1, head.Length - 1);
+                    if (more > 0) got += more;
+                }
+                bool wide = (got >= 2 && head[1] == 0) || (got >= 2 && head[0] == 0xFF && head[1] == 0xFE);
+                if (encoding == Encoding.Unicode && !wide) encoding = ConsoleEncoding();
+                StreamReader reader = new StreamReader(new PrefixedStream(head, got, stream), encoding, false, 1024);
                 int count;
                 while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
                 {
@@ -884,6 +918,58 @@ namespace PetesRepair
         public int ExitCode
         {
             get { process.WaitForExit(); return process.ExitCode; }
+        }
+    }
+
+    // Replays bytes already read from a stream, then continues with the rest.
+    public class PrefixedStream : Stream
+    {
+        private byte[] head; private int length; private int position; private Stream rest;
+        public PrefixedStream(byte[] head, int length, Stream rest) { this.head = head; this.length = length; this.rest = rest; }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (position < length)
+            {
+                int n = Math.Min(count, length - position);
+                Array.Copy(head, position, buffer, offset, n);
+                position += n;
+                return n;
+            }
+            return rest.Read(buffer, offset, count);
+        }
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { throw new NotSupportedException(); } }
+        public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+    }
+
+    // Finds the app package a running process belongs to, including apps installed outside WindowsApps.
+    public static class Packages
+    {
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr OpenProcess(int access, bool inherit, int processId);
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetPackageFullName(IntPtr process, ref int length, StringBuilder name);
+
+        public static string FullName(int processId)
+        {
+            IntPtr handle = OpenProcess(0x1000, false, processId);
+            if (handle == IntPtr.Zero) return "";
+            try
+            {
+                int length = 256;
+                StringBuilder name = new StringBuilder(length);
+                return GetPackageFullName(handle, ref length, name) == 0 ? name.ToString() : "";
+            }
+            catch (Exception) { return ""; }
+            finally { CloseHandle(handle); }
         }
     }
 
@@ -1008,7 +1094,8 @@ namespace PetesRepair
 function ConvertTo-ArgumentString {
     param([string[]]$ArgumentList)
     $quoted = foreach ($argument in $ArgumentList) {
-        if ($argument -match '[\s"]') { '"' + ($argument -replace '"', '\"') + '"' } else { $argument }
+        if ($argument -like '/Source:*' -and $argument -match '\s') { '/Source:"' + $argument.Substring(8) + '"' }
+        elseif ($argument -match '[\s"]') { '"' + ($argument -replace '"', '\"') + '"' } else { $argument }
     }
     return (@($quoted) -join ' ')
 }
@@ -1094,7 +1181,8 @@ function Invoke-HiddenCommand {
     }
     foreach ($line in $lines) { Write-RepairLog -Message $line }
     Write-RepairLog -Message ("Exit code: {0}" -f $code)
-    return [pscustomobject]@{ Code = [int]$code; Text = ($lines -join ' ') }
+    $script:LastCommandText = ($lines -join ' ')
+    return [pscustomobject]@{ Code = [int]$code; Text = $script:LastCommandText; Lines = $lines.ToArray() }
 }
 
 # Find the desktop of the logged-on user, which can differ from an alternate admin desktop.
@@ -1219,6 +1307,7 @@ function Edit-RepairSettings {
             $script:Settings[$name] = -not (Read-YesNo -Prompt $inverted[$name] -Current (-not $script:Settings[$name]))
         }
     }
+    if (-not (Test-Bound 'IncludeFeatureUpdates')) { $script:Settings.IncludeFeatureUpdates = Read-YesNo -Prompt 'Include Windows feature updates when installing updates?' -Current $script:Settings.IncludeFeatureUpdates }
     if (-not (Test-Bound 'IncludeDriverUpdates')) { $script:Settings.IncludeDriverUpdates = Read-YesNo -Prompt 'Include driver updates when installing updates?' -Current $script:Settings.IncludeDriverUpdates }
     if (-not (Test-Bound 'ResetBase')) { $script:Settings.ResetBase = Read-YesNo -Prompt 'Run DISM /ResetBase (installed updates can no longer be removed)?' -Current $script:Settings.ResetBase }
 }
@@ -1532,10 +1621,16 @@ function Invoke-Preflight {
     }
 
     try {
-        $disks = @(Get-PhysicalDisk -ErrorAction Stop)
+        # CIM is used directly so this works when the Storage module fails to load.
+        $mediaNames = @{ 3 = 'HDD'; 4 = 'SSD'; 5 = 'SCM' }
+        $healthNames = @{ 0 = 'Healthy'; 1 = 'Warning'; 2 = 'Unhealthy' }
+        $disks = @(Get-CimInstance -Namespace 'root\Microsoft\Windows\Storage' -ClassName MSFT_PhysicalDisk -ErrorAction Stop)
         foreach ($disk in $disks) {
-            $health = [string]$disk.HealthStatus
-            $line = 'Disk {0}: {1}, health {2}' -f $disk.FriendlyName, $disk.MediaType, $health
+            $health = [string]$healthNames[[int]$disk.HealthStatus]
+            if (-not $health) { $health = 'Unknown' }
+            $media = [string]$mediaNames[[int]$disk.MediaType]
+            if (-not $media) { $media = 'Unspecified' }
+            $line = 'Disk {0}: {1}, health {2}' -f $disk.FriendlyName, $media, $health
             $script:Stats.DiskHealth.Add($line) | Out-Null
             if ($health -and $health -ne 'Healthy') {
                 Write-RepairLog -Message $line -Level 'WARN'
@@ -1574,6 +1669,19 @@ function New-RepairRestorePoint {
         $before = @(Get-RepairRestorePoints)
         $newestBefore = -1
         if ($before.Count -gt 0) { $newestBefore = [int]$before[-1].SequenceNumber }
+
+        # Windows allows one restore point per 24 hours unless that limit was changed.
+        $limitMinutes = 1440
+        $limit = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -Name 'SystemRestorePointCreationFrequency' -ErrorAction SilentlyContinue
+        if ($null -ne $limit) { $limitMinutes = [int]$limit.SystemRestorePointCreationFrequency }
+        if ($before.Count -gt 0) {
+            $ageMinutes = -1
+            try { $ageMinutes = ((Get-Date) - [Management.ManagementDateTimeConverter]::ToDateTime($before[-1].CreationTime)).TotalMinutes } catch { }
+            if ($ageMinutes -ge 0 -and $ageMinutes -lt $limitMinutes) {
+                Add-StepResult -Name 'Restore point' -Status 'OK' -Detail ("A recent restore point already exists: {0}." -f $before[-1].Description)
+                return
+            }
+        }
 
         Checkpoint-Computer -Description 'Before Pete''s Repair' -RestorePointType 'MODIFY_SETTINGS' -WarningAction SilentlyContinue -ErrorAction Stop
 
@@ -1670,23 +1778,13 @@ function Initialize-TaskDirectory {
     else {
         New-Item -ItemType Directory -Path $script:TaskDirectory -Force -ErrorAction Stop | Out-Null
     }
-    $admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
-    $system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
-    $acl = New-Object Security.AccessControl.DirectorySecurity
-    $acl.SetOwner($admins)
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($sid in @($admins, $system)) {
-        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-    }
-    try {
-        Set-Acl -LiteralPath $script:TaskDirectory -AclObject $acl -ErrorAction Stop
-    }
-    catch {
-        $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
-        Invoke-HiddenCommand -FilePath $icacls -ArgumentList @($script:TaskDirectory, '/setowner', '*S-1-5-32-544') | Out-Null
-        $result = Invoke-HiddenCommand -FilePath $icacls -ArgumentList @($script:TaskDirectory, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F')
-        if ($result.Code -ne 0) { throw 'Could not secure the task folder.' }
-    }
+    # icacls avoids the Security module, which fails to load on some PCs.
+    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+    Invoke-HiddenCommand -FilePath $icacls -ArgumentList @($script:TaskDirectory, '/setowner', '*S-1-5-32-544') | Out-Null
+    $reset = Invoke-HiddenCommand -FilePath $icacls -ArgumentList @($script:TaskDirectory, '/reset')
+    if ($reset.Code -ne 0) { throw 'Could not secure the task folder.' }
+    $result = Invoke-HiddenCommand -FilePath $icacls -ArgumentList @($script:TaskDirectory, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F')
+    if ($result.Code -ne 0) { throw 'Could not secure the task folder.' }
 }
 
 # Write a fresh task script so it takes the locked-down permissions of its folder.
@@ -2003,9 +2101,19 @@ function Remove-OldUpdateFolders {
     $failed = 0
     foreach ($pattern in $roots) {
         foreach ($folder in @(Get-Item -Path $pattern -ErrorAction SilentlyContinue)) {
-            $size = Get-PathSizeBytes -Path $folder.FullName
             try {
-                Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction Stop
+                if ($script:NativeReady) {
+                    $size = [int64][PetesRepair.TempCleaner]::Delete((New-Object IO.DirectoryInfo($folder.FullName)))
+                    if (Test-Path -LiteralPath $folder.FullName) {
+                        $bytes += $size
+                        $size = Get-PathSizeBytes -Path $folder.FullName
+                        Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction Stop
+                    }
+                }
+                else {
+                    $size = Get-PathSizeBytes -Path $folder.FullName
+                    Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction Stop
+                }
                 $bytes += $size
                 $removed++
                 Write-RepairLog -Message ("Deleted {0} ({1})." -f $folder.FullName, (Format-ByteSize $size))
@@ -2069,6 +2177,25 @@ function Reset-WindowsUpdateCache {
     }
 }
 
+# Show Windows error codes in the familiar 0x8007.... form.
+function Format-ErrorCode {
+    param([int]$Code)
+    if ($Code -lt -1) { return ('0x{0:X8}' -f $Code) }
+    return [string]$Code
+}
+
+# Explain the Windows servicing errors seen most often.
+function Get-ServicingErrorHint {
+    param([int]$Code)
+    switch (Format-ErrorCode -Code $Code) {
+        '0x800F0915' { return 'Windows could not find the files needed for the repair. Try again with -DismSource pointing at matching Windows installation media.' }
+        '0x800F081F' { return 'Windows could not find the files needed for the repair. Try again with -DismSource pointing at matching Windows installation media.' }
+        '0x80073712' { return 'The Windows component store is damaged. DISM has to repair it before this update can install.' }
+        '0x800F0831' { return 'The Windows component store is damaged. DISM has to repair it before this update can install.' }
+        default { return '' }
+    }
+}
+
 # Run a Windows program and record the exit code as a step result.
 function Invoke-NativeCommand {
     param(
@@ -2083,9 +2210,20 @@ function Invoke-NativeCommand {
 
     $script:StepStarted = Get-Date
     $result = Invoke-HiddenCommand -FilePath $FilePath -ArgumentList $ArgumentList -InputText $InputText -ShowProgress:$ShowProgress -ProgressLabel $ProgressLabel
-    $status = 'FAIL'
-    if ($SuccessCodes -contains $result.Code) { $status = 'OK' }
-    Add-StepResult -Name $Name -Status $status -Detail ("Exit code {0}." -f $result.Code)
+    $code = Format-ErrorCode -Code $result.Code
+    if ($SuccessCodes -contains $result.Code) {
+        Add-StepResult -Name $Name -Status 'OK' -Detail ("Exit code {0}." -f $code)
+        return $result.Code
+    }
+
+    # Keep the explanation the program printed, without its banner lines.
+    $reason = Get-ServicingErrorHint -Code $result.Code
+    if (-not $reason) {
+        $useful = @($result.Lines | Where-Object { $_ -notmatch '^(Deployment Image Servicing|(Image )?Version:|Error: |The DISM log file|Updating policy)' })
+        $reason = $useful -join ' '
+        if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) + '...' }
+    }
+    Add-StepResult -Name $Name -Status 'FAIL' -Detail (("Error {0}. {1}" -f $code, $reason).Trim())
     return $result.Code
 }
 
@@ -2097,10 +2235,23 @@ function Invoke-ComponentRepair {
     }
 
     $dism = Join-Path $env:SystemRoot 'System32\dism.exe'
-    Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/CheckHealth') -Name 'DISM CheckHealth' -SuccessCodes @(0, 3010) | Out-Null
-    $restore = Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/RestoreHealth') -Name 'DISM RestoreHealth' -SuccessCodes @(0, 3010) -ShowProgress -ProgressLabel 'Repairing Windows image'
+    $script:StepStarted = Get-Date
+    $check = Invoke-HiddenCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/CheckHealth', '/English')
+    if ($check.Code -ne 0) { Add-StepResult -Name 'DISM CheckHealth' -Status 'FAIL' -Detail ("Error {0}." -f (Format-ErrorCode -Code $check.Code)) }
+    elseif ($check.Text -match 'cannot be repaired') { Add-StepResult -Name 'DISM CheckHealth' -Status 'FAIL' -Detail 'The component store cannot be repaired.' }
+    elseif ($check.Text -match 'is repairable') { Add-StepResult -Name 'DISM CheckHealth' -Status 'OK' -Detail 'Windows found repairable damage in the component store. DISM RestoreHealth runs next to fix it.' }
+    elseif ($check.Text -match 'No component store corruption') { Add-StepResult -Name 'DISM CheckHealth' -Status 'OK' -Detail 'No component store corruption detected.' }
+    else { Add-StepResult -Name 'DISM CheckHealth' -Status 'OK' -Detail 'Exit code 0.' }
+
+    $arguments = @('/Online', '/Cleanup-Image', '/RestoreHealth')
+    if (-not [string]::IsNullOrWhiteSpace($script:Settings.DismSource)) {
+        $arguments += ('/Source:{0}' -f $script:Settings.DismSource.Trim().Trim('"'))
+        $arguments += '/LimitAccess'
+    }
+    $restore = Invoke-NativeCommand -FilePath $dism -ArgumentList $arguments -Name 'DISM RestoreHealth' -SuccessCodes @(0, 3010) -ShowProgress -ProgressLabel 'Repairing Windows image'
 
     if ($restore -ne 0 -and $restore -ne 3010) {
+        $script:DismRepairFailed = $true
         Write-RepairLog -Message ("DISM log: {0}" -f (Join-Path $env:SystemRoot 'Logs\DISM\dism.log')) -Level 'WARN'
         Write-RepairLog -Message ("CBS log: {0}" -f (Join-Path $env:SystemRoot 'Logs\CBS\CBS.log')) -Level 'WARN'
     }
@@ -2117,7 +2268,7 @@ function Invoke-SystemFileCheck {
     # SFC writes UTF-16 text when its output is captured.
     $result = Invoke-HiddenCommand -FilePath $sfc -ArgumentList @('/scannow') -Unicode -ShowProgress -ProgressLabel 'Checking system files'
     $code = $result.Code
-    $text = $result.Text
+    $text = $result.Text -replace '\s+', ' '
 
     if ($text -match 'did not find any integrity violations') {
         Add-StepResult -Name 'SFC' -Status 'OK' -Detail 'No integrity violations were found.'
@@ -2548,7 +2699,9 @@ function Clear-AllProfileCaches {
 
     $detail = 'Cleared {0} items ({1}).' -f $removed, (Format-ByteSize $bytes)
     if ($failed -gt 0) {
-        Add-StepResult -Name $name -Status 'WARN' -Detail ("{0} {1} items were in use or locked." -f $detail, $failed)
+        $detail = "{0} {1} items were in use or locked." -f $detail, $failed
+        if ($Kind -eq 'SignIn') { $detail += ' Close all browsers and run this again to finish signing out.' }
+        Add-StepResult -Name $name -Status 'WARN' -Detail $detail
     }
     else {
         Add-StepResult -Name $name -Status 'OK' -Detail $detail
@@ -2631,6 +2784,21 @@ function Invoke-UpdateJob {
     return $results.ToArray()
 }
 
+# True for upgrades to a new Windows version.
+function Test-FeatureUpdate {
+    param($Update)
+    try {
+        foreach ($category in @($Update.Categories)) {
+            if ($null -ne $category -and [string]$category.CategoryID -eq '3689BDC8-B205-4AF4-8D4A-A63924C5E9D5') { return $true }
+        }
+    }
+    catch { }
+    $title = [string]$Update.Title
+    if ($title -match 'Feature update|^Upgrade to Windows') { return $true }
+    # Insider build upgrades carry no KB number. Cumulative Insider updates do.
+    return ($title -match 'Insider Preview' -and $title -notmatch 'KB\d+')
+}
+
 # Search, download, and install Windows updates, and record the titles and counts.
 function Install-WindowsUpdates {
     if (-not $script:RepairCmdlet.ShouldProcess('Windows Update', 'Search, download, and install updates')) {
@@ -2649,19 +2817,27 @@ function Install-WindowsUpdates {
         $script:Stats.UpdatesFound = [int]$searchResult.Updates.Count
         Write-RepairLog -Message ("Windows Update found {0} updates." -f $script:Stats.UpdatesFound)
 
-        if ($searchResult.Updates.Count -eq 0) {
-            Write-Screen '    No updates found.'
-            Add-StepResult -Name 'Windows Update' -Status 'OK' -Detail 'No applicable updates were found.'
-            return
-        }
-
         $found = @()
+        $skipped = 0
         foreach ($update in $searchResult.Updates) {
             $title = [string]$update.Title
+            if (-not $script:Settings.IncludeFeatureUpdates -and (Test-FeatureUpdate -Update $update)) {
+                $skipped++
+                $script:Stats.UpdateTitles.Add(('Skipped feature update: {0}' -f $title)) | Out-Null
+                Write-RepairLog -Message ("Skipped feature update: {0}" -f $title)
+                continue
+            }
             $script:Stats.UpdateTitles.Add($title) | Out-Null
             Write-RepairLog -Message ("Update: {0}" -f $title)
             if (-not $update.EulaAccepted) { $update.AcceptEula() }
             $found += $update
+        }
+        $skipNote = ''
+        if ($skipped -gt 0) { $skipNote = ' Skipped {0} feature update(s). Use -IncludeFeatureUpdates to install them.' -f $skipped }
+        if ($found.Count -eq 0) {
+            Write-Screen '    No updates to install.'
+            Add-StepResult -Name 'Windows Update' -Status 'OK' -Detail ('No applicable updates were found.' + $skipNote)
+            return
         }
         Write-Screen ("    Updates found: {0}" -f $found.Count)
 
@@ -2678,6 +2854,7 @@ function Install-WindowsUpdates {
         Write-RepairLog -Message ("Windows Update downloaded {0}." -f $ready.Count)
 
         $installed = 0
+        $hints = @()
         $failed = $found.Count - $ready.Count
         if ($ready.Count -gt 0) {
             $results = @(Invoke-UpdateJob -Worker $session.CreateUpdateInstaller() -UpdateList $ready -Kind 'Install')
@@ -2690,7 +2867,9 @@ function Install-WindowsUpdates {
                 }
                 else {
                     $failed++
-                    Write-RepairLog -Message ("Update failed: {0} (result {1}, HRESULT {2})" -f $ready[$i].Title, $one.ResultCode, $one.HResult) -Level 'WARN'
+                    $hint = Get-ServicingErrorHint -Code ([int]$one.HResult)
+                    Write-RepairLog -Message ("Update failed: {0} (result {1}, error {2}) {3}" -f $ready[$i].Title, $one.ResultCode, (Format-ErrorCode -Code ([int]$one.HResult)), $hint) -Level 'WARN'
+                    if ($hint) { $hints += $hint }
                 }
             }
         }
@@ -2698,7 +2877,8 @@ function Install-WindowsUpdates {
         $script:Stats.UpdatesFailed = $failed
         Write-Screen ("    Updates installed: {0} of {1}" -f $installed, $found.Count)
 
-        $detail = 'Found {0}, downloaded {1}, installed {2}, failed {3}.' -f $found.Count, $ready.Count, $installed, $failed
+        $detail = 'Found {0}, downloaded {1}, installed {2}, failed {3}.{4}' -f $script:Stats.UpdatesFound, $ready.Count, $installed, $failed, $skipNote
+        foreach ($hint in @($hints | Select-Object -Unique)) { $detail += ' ' + $hint }
         if (-not $script:Settings.SkipReboot -and -not $script:Settings.SkipFailedUpdateCheck) {
             $detail += ' Failed KBs are checked again after the restart.'
         }
@@ -3273,12 +3453,14 @@ function Write-LogonLog([string]$Message, [string]$Level = 'INFO') {
 try {
     if ($runTrim) {
         try {
-            $ssds = @(Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.MediaType -eq 'SSD' })
+            # CIM is used directly so TRIM still works when the Storage module fails to load.
+            $storage = 'root\Microsoft\Windows\Storage'
+            $ssds = @(Get-CimInstance -Namespace $storage -ClassName MSFT_PhysicalDisk -ErrorAction Stop | Where-Object { [int]$_.MediaType -eq 4 })
             if ($ssds.Count -eq 0) { Write-LogonLog 'No solid-state drive was detected. TRIM was skipped.' }
             foreach ($ssd in $ssds) {
-                $partitions = @(Get-Partition -DiskNumber ([int]$ssd.DeviceId) -ErrorAction SilentlyContinue)
+                $partitions = @(Get-CimInstance -Namespace $storage -ClassName MSFT_Partition -Filter ('DiskNumber = {0}' -f [int]$ssd.DeviceId) -ErrorAction SilentlyContinue)
                 foreach ($partition in $partitions) {
-                    $volume = $partition | Get-Volume -ErrorAction SilentlyContinue
+                    $volume = Get-CimAssociatedInstance -InputObject $partition -ResultClassName MSFT_Volume -ErrorAction SilentlyContinue | Select-Object -First 1
                     if ($null -eq $volume) { continue }
                     $name = [string]$volume.Path
                     if ([string]$volume.DriveLetter -match '[A-Za-z]') { $name = '{0}:' -f $volume.DriveLetter }
@@ -3287,10 +3469,19 @@ try {
                         continue
                     }
                     try {
-                        Optimize-Volume -Path $volume.Path -ReTrim -ErrorAction Stop | Out-Null
+                        $outcome = Invoke-CimMethod -InputObject $volume -MethodName Optimize -Arguments @{ ReTrim = $true } -ErrorAction Stop
+                        if ([int]$outcome.ReturnValue -ne 0) { throw ('Windows returned code {0}.' -f $outcome.ReturnValue) }
                         Write-LogonLog ("TRIM finished on {0} ({1})." -f $name, $ssd.FriendlyName)
                     }
-                    catch { Write-LogonLog ("TRIM failed on {0}: {1}" -f $name, $_.Exception.Message) 'WARN' }
+                    catch {
+                        $problem = $_.Exception.Message
+                        try {
+                            $defrag = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\defrag.exe') -ArgumentList @($name, '/L') -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+                            if ($defrag.ExitCode -ne 0) { throw ('defrag returned code {0}.' -f $defrag.ExitCode) }
+                            Write-LogonLog ("TRIM finished on {0} ({1})." -f $name, $ssd.FriendlyName)
+                        }
+                        catch { Write-LogonLog ("TRIM failed on {0}: {1} {2}" -f $name, $problem, $_.Exception.Message) 'WARN' }
+                    }
                 }
             }
         }
@@ -3404,8 +3595,19 @@ function Invoke-ComponentStoreCleanup {
         return
     }
 
+    # Removing backup components from a store DISM could not repair can make recovery harder.
+    if ($script:DismRepairFailed) {
+        Add-StepResult -Name 'Component store cleanup' -Status 'SKIP' -Detail 'Skipped because DISM could not repair the component store.'
+        return
+    }
+
     $dism = Join-Path $env:SystemRoot 'System32\dism.exe'
-    Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/AnalyzeComponentStore') -Name 'DISM AnalyzeComponentStore' -SuccessCodes @(0, 3010) -ShowProgress -ProgressLabel 'Checking old components' | Out-Null
+    $analysis = Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/AnalyzeComponentStore', '/English') -Name 'DISM AnalyzeComponentStore' -SuccessCodes @(0, 3010) -ShowProgress -ProgressLabel 'Checking old components'
+    if ($analysis -eq 0 -and -not $script:Settings.ResetBase -and
+        $script:LastCommandText -match 'Reclaimable Packages\s*:\s*0\b' -and $script:LastCommandText -match 'Cleanup Recommended\s*:\s*No') {
+        Add-StepResult -Name 'DISM StartComponentCleanup' -Status 'OK' -Detail 'Nothing to clean. Windows found no reclaimable components.'
+        return
+    }
 
     $freeBefore = Get-SystemDriveFreeBytes
     $arguments = @('/Online', '/Cleanup-Image', '/StartComponentCleanup')
@@ -3428,7 +3630,20 @@ function Invoke-NetworkReset {
     $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
     $ipconfig = Join-Path $env:SystemRoot 'System32\ipconfig.exe'
     Invoke-NativeCommand -FilePath $netsh -ArgumentList @('winsock', 'reset') -Name 'Winsock reset' | Out-Null
-    Invoke-NativeCommand -FilePath $netsh -ArgumentList @('int', 'ip', 'reset') -Name 'TCP/IP reset' | Out-Null
+    $script:StepStarted = Get-Date
+    $reset = Invoke-HiddenCommand -FilePath $netsh -ArgumentList @('int', 'ip', 'reset')
+    $okCount = @($reset.Lines | Where-Object { $_ -match 'OK!\s*$' }).Count
+    $failCount = @($reset.Lines | Where-Object { $_ -match 'failed\.\s*$' }).Count
+    if ($reset.Code -eq 0) {
+        Add-StepResult -Name 'TCP/IP reset' -Status 'OK' -Detail 'TCP/IP was reset.'
+    }
+    elseif ($reset.Code -eq 1 -and $okCount -gt 0 -and $failCount -le 1) {
+        # Windows commonly refuses one unnamed item here even when the reset worked.
+        Add-StepResult -Name 'TCP/IP reset' -Status 'OK' -Detail ("TCP/IP was reset ({0} items). Windows refused one item, which is normal." -f $okCount)
+    }
+    else {
+        Add-StepResult -Name 'TCP/IP reset' -Status 'FAIL' -Detail ("Error {0}. {1}" -f (Format-ErrorCode -Code $reset.Code), $reset.Text)
+    }
     Invoke-NativeCommand -FilePath $ipconfig -ArgumentList @('/flushdns') -Name 'DNS flush' | Out-Null
 }
 
@@ -3458,6 +3673,33 @@ function Invoke-WmiRepair {
 
 # ---------------------------------------------------------------- Store apps
 
+# List running processes that belong to an app package.
+function Get-PackagedProcesses {
+    $found = New-Object System.Collections.Generic.List[object]
+    $processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
+
+    # Remember the programs that launched this script, such as an editor's terminal.
+    $parents = @{}
+    foreach ($process in $processes) { $parents[[int]$process.ProcessId] = [int]$process.ParentProcessId }
+    $ancestors = @{}
+    $id = [int]$PID
+    while ($parents.ContainsKey($id) -and -not $ancestors.ContainsKey($id)) {
+        $ancestors[$id] = $true
+        $id = $parents[$id]
+    }
+
+    foreach ($process in $processes) {
+        $package = ''
+        if ($script:NativeReady) { try { $package = [PetesRepair.Packages]::FullName([int]$process.ProcessId) } catch { } }
+        $path = [string]$process.ExecutablePath
+        if (-not $package -and $path -match '\\WindowsApps\\([^\\]+)\\') { $package = $Matches[1] }
+        if ($package) {
+            $found.Add([pscustomobject]@{ Id = [int]$process.ProcessId; Image = [IO.Path]::GetFileNameWithoutExtension([string]$process.Name); Package = ($package -split '_')[0]; Host = $ancestors.ContainsKey([int]$process.ProcessId) }) | Out-Null
+        }
+    }
+    return $found
+}
+
 # Close processes that belong to the named app packages.
 function Close-StoreApps {
     param([string[]]$PackageNames)
@@ -3465,22 +3707,15 @@ function Close-StoreApps {
     # Leave the Windows shell and the console running this script alone.
     $protected = @('explorer', 'powershell', 'pwsh', 'conhost', 'OpenConsole', 'WindowsTerminal', 'dwm', 'csrss', 'winlogon', 'sihost', 'svchost')
     $closed = 0
-    $processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
-    foreach ($name in $PackageNames) {
-        if (-not $name -or $name -eq 'Microsoft.WindowsTerminal') { continue }
-        foreach ($process in $processes) {
-            $path = [string]$process.ExecutablePath
-            if (-not $path) { continue }
-            if ($path.IndexOf(('\{0}_' -f $name), [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
-            $image = [IO.Path]::GetFileNameWithoutExtension($path)
-            if ($protected -contains $image -or $process.ProcessId -eq $PID) { continue }
-            try {
-                Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop
-                $closed++
-                Write-RepairLog -Message ("Closed {0} for {1}." -f $image, $name)
-            }
-            catch { }
+    foreach ($process in @(Get-PackagedProcesses)) {
+        if ($PackageNames -notcontains $process.Package -or $process.Package -like 'Microsoft.WindowsTerminal*') { continue }
+        if ($protected -contains $process.Image -or $process.Host) { continue }
+        try {
+            Stop-Process -Id $process.Id -Force -ErrorAction Stop
+            $closed++
+            Write-RepairLog -Message ("Closed {0} for {1}." -f $process.Image, $process.Package)
         }
+        catch { }
     }
     if ($closed -gt 0) { Start-Sleep -Seconds 2 }
     return $closed
@@ -3499,31 +3734,31 @@ function Invoke-StoreRepair {
 
     $ok = 0
     $current = 0
+    $skipped = 0
     $failed = 0
     $all = @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | Where-Object {
-        $_.InstallLocation -and (Test-Path -LiteralPath (Join-Path $_.InstallLocation 'AppXManifest.xml'))
+        $_.InstallLocation -and [IO.File]::Exists((Join-Path $_.InstallLocation 'AppXManifest.xml'))
     })
 
-    # Keep only the newest version of each package. Older copies count as up to date.
+    # Keep the newest version of each package and architecture. Older copies count as up to date.
     $packages = @()
-    foreach ($group in @($all | Group-Object Name)) {
+    foreach ($group in @($all | Group-Object Name, Architecture)) {
         $sorted = @($group.Group | Sort-Object { [version]$_.Version } -Descending)
         $packages += $sorted[0]
         $current += $sorted.Count - 1
     }
 
-    $runningPaths = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.ExecutablePath } | Where-Object { $_ -like '*\WindowsApps\*' })
+    $packaged = @(Get-PackagedProcesses)
+    $running = @($packaged | ForEach-Object { $_.Package } | Select-Object -Unique)
+    $hosts = @($packaged | Where-Object { $_.Host } | ForEach-Object { $_.Package })
     $done = 0
     foreach ($package in $packages) {
         $done++
         Show-ProgressBar -Percent (100.0 * $done / $packages.Count) -Label 'Redeploying apps'
         $name = [string]$package.Name
         $manifest = Join-Path $package.InstallLocation 'AppXManifest.xml'
-        $canClose = ($name -ne 'Microsoft.WindowsTerminal')
 
-        if ($canClose -and @($runningPaths | Where-Object { $_.IndexOf(('\{0}_' -f $name), [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0) {
-            Close-StoreApps -PackageNames @($name) | Out-Null
-        }
+        if ($running -contains $name) { Close-StoreApps -PackageNames @($name) | Out-Null }
 
         try {
             Add-AppxPackage -DisableDevelopmentMode -Register $manifest -WarningAction SilentlyContinue -ErrorAction Stop
@@ -3534,11 +3769,15 @@ function Invoke-StoreRepair {
 
         if ($message -match '0x80073D02') {
             # Close every app Windows named, then try once more.
-            $blockers = @($name)
-            foreach ($match in [regex]::Matches($message, '([A-Za-z0-9.\-]+)_\d+(\.\d+){3}_[A-Za-z0-9]+_')) { $blockers += $match.Groups[1].Value }
-            Close-StoreApps -PackageNames ($blockers | Select-Object -Unique) | Out-Null
+            $blockers = @([regex]::Matches($message, '([A-Za-z0-9.\-]+)_\d+(\.\d+){3}_[A-Za-z0-9]+_') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+            if (@((@($name) + $blockers) | Where-Object { $_ -like 'Microsoft.WindowsTerminal*' -or $hosts -contains $_ }).Count -gt 0) {
+                $skipped++
+                Write-RepairLog -Message ("Skipped {0} because the terminal or app running this script is using it." -f $name)
+                continue
+            }
+            Close-StoreApps -PackageNames (@($name) + $blockers) | Out-Null
             try {
-                Add-AppxPackage -DisableDevelopmentMode -Register $manifest -WarningAction SilentlyContinue -ErrorAction Stop
+                Add-AppxPackage -DisableDevelopmentMode -Register $manifest -ForceTargetApplicationShutdown -WarningAction SilentlyContinue -ErrorAction Stop
                 $ok++
                 continue
             }
@@ -3550,13 +3789,19 @@ function Invoke-StoreRepair {
             $current++
             continue
         }
+        if ($message -match '0x80073CFD' -and $message -match 'end of life') {
+            $skipped++
+            Write-RepairLog -Message ("Skipped {0} because Microsoft retired it." -f $name)
+            continue
+        }
         $failed++
         Write-RepairLog -Message ("Store package failed: {0} ({1})" -f $name, $message) -Level 'WARN'
     }
     Complete-ProgressBar
 
     $detail = 'Re-registered {0} packages. {1} already up to date.' -f $ok, $current
-    if ($ok -eq 0 -and $current -eq 0 -and $failed -eq 0) {
+    if ($skipped -gt 0) { $detail += ' {0} skipped because they are retired or in use by the terminal or app running this script.' -f $skipped }
+    if ($packages.Count -eq 0) {
         Add-StepResult -Name 'Store repair' -Status 'WARN' -Detail 'No Store packages were re-registered.'
     }
     elseif ($failed -gt 0) {
@@ -3636,14 +3881,17 @@ function Start-SystemDiskCheck {
     $chkdsk = Join-Path $env:SystemRoot 'System32\chkdsk.exe'
     $result = Invoke-HiddenCommand -FilePath $chkdsk -ArgumentList (@($script:SystemDrive) + $flags) -InputText "Y`r`nY`r`n"
 
-    if ($result.Text -match 'scheduled|next time the system restarts|will be checked the next time') {
+    # The prompt itself mentions the next restart, so look only for the confirmation.
+    $scheduled = $result.Text -match 'will be checked the next time'
+    if (-not $scheduled) {
+        $boot = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name 'BootExecute' -ErrorAction SilentlyContinue
+        if ($null -ne $boot -and ((@($boot.BootExecute) -join ' ') -match ('autocheck autochk .*/[pr] .*\\\?\?\\' + [regex]::Escape($script:SystemDrive)))) { $scheduled = $true }
+    }
+    if ($scheduled) {
         Add-StepResult -Name 'CHKDSK' -Status 'OK' -Detail ("The {0} check (chkdsk {1}) is scheduled for the restart." -f $stages, $flagText)
     }
     elseif ($result.Code -eq 0) {
         Add-StepResult -Name 'CHKDSK' -Status 'OK' -Detail 'chkdsk finished.'
-    }
-    elseif ($result.Text -match 'cannot run because the volume is in use') {
-        Add-StepResult -Name 'CHKDSK' -Status 'OK' -Detail ("The {0} check (chkdsk {1}) was requested for the restart." -f $stages, $flagText)
     }
     else {
         Add-StepResult -Name 'CHKDSK' -Status 'WARN' -Detail 'chkdsk did not clearly report that the scan was scheduled.'

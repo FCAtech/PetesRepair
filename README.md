@@ -58,7 +58,7 @@ Use only one mode switch. `-Help` and `-?` print the switch list and exit.
 | Toolkit | Everything in Full, plus component-store cleanup, Windows Search rebuild, WMI check, Group Policy refresh, network reset, and browser cookie and session removal | Three-stage (`/f`) |
 | Extended Full | Everything in Toolkit, plus searching, downloading, and installing Windows updates | Five-stage (`/f /r`) |
 
-`-InstallUpdates` adds Windows updates to any mode. Driver updates are included only with `-IncludeDriverUpdates`. Every mode writes the HTML report.
+`-InstallUpdates` adds Windows updates to any mode. Driver updates are included only with `-IncludeDriverUpdates`, and Windows feature updates (version upgrades, including Insider builds) only with `-IncludeFeatureUpdates`. Every mode writes the HTML report.
 
 ### Custom
 
@@ -77,7 +77,7 @@ Type numbers to turn categories on or off. `A` selects all, `F` switches between
 | `Updates` | Install Windows updates | Search, download, and install |
 | `DiskCheck` | Check the disk | `chkdsk` at the next restart |
 
-Store app redeployment is available only in Custom mode. It closes an open app before redeploying it and retries once if another app is blocking. Packages that already have a newer version installed count as up to date.
+Store app redeployment is available only in Custom mode. It closes an open app before redeploying it, including desktop apps that register a package, and retries once with forced app shutdown if another app is blocking. Packages that already have a newer version installed count as up to date. Retired apps and apps in use by the terminal or program running the script are skipped.
 
 ### Repair
 
@@ -86,7 +86,7 @@ Store app redeployment is available only in Custom mode. It closes an open app b
 3. Stops the print spooler, clears queued spool files, and starts the spooler again.
 4. Stops the update services, renames `SoftwareDistribution` and `catroot2`, starts the services again, and removes the renamed folders.
 5. Runs Disk Cleanup once for temporary files, the Recycle Bin, thumbnails, memory dumps, previous installations, old updates, and similar items. The script waits up to 10 minutes.
-6. Runs `DISM /Online /Cleanup-Image /CheckHealth` and `/RestoreHealth`.
+6. Runs `DISM /Online /Cleanup-Image /CheckHealth` and `/RestoreHealth`. If DISM cannot find repair files, run again with `-DismSource` pointing at matching Windows installation media, for example `-DismSource WIM:D:\sources\install.wim:1`. DISM then repairs from that source only.
 7. Runs `sfc /scannow`.
 
 ### Full
@@ -98,7 +98,7 @@ Full mode does the Repair steps and also clears profile and browser caches for t
 Toolkit mode does the Full steps and also:
 
 - Removes browser cookies and saved sessions.
-- Analyzes and cleans the component store. `-ResetBase` adds DISM `/ResetBase`.
+- Analyzes and cleans the component store. `-ResetBase` adds DISM `/ResetBase`. Cleanup is skipped when DISM could not repair the component store, or when the analysis finds nothing to reclaim and `-ResetBase` is off.
 - Removes the Windows Search index so Windows rebuilds it.
 - Verifies the WMI repository and salvages it when verification reports that it is inconsistent.
 - Runs `gpupdate /force`.
@@ -112,7 +112,7 @@ Extended Full does the Toolkit steps, installs Windows updates before the networ
 
 1. Shows the banner and, unless a mode switch was passed, the menu.
 2. Records Windows, free space, pending-restart state, and physical disk health.
-3. Creates a restore point named `Before Pete's Repair`.
+3. Creates a restore point named `Before Pete's Repair`. Windows allows one restore point per 24 hours by default, so a recent one is reused.
 4. Runs the cleanup jobs, then the repairs.
 5. Installs Windows updates when the mode includes them.
 6. Resets the network when the mode includes it.
@@ -121,7 +121,7 @@ Extended Full does the Toolkit steps, installs Windows updates before the networ
 9. Restarts after 15 seconds.
 10. Deletes the script if the report was written.
 
-The screen shows each process and the space it saved. DISM, SFC, and Windows Update show a live progress bar. Commands run hidden, and their details and warnings go to the log. Temp and cache files that are in use are skipped without being logged.
+The screen shows each process and the space it saved. DISM, SFC, and Windows Update show a live progress bar. Commands run hidden, and their details and warnings go to the log. Failed commands show the Windows error code in hex and the reason the command gave. Temp and cache files that are in use are skipped without being logged.
 
 A step that fails is recorded and the run continues. The script exits with code 1 when any recorded step failed.
 
@@ -167,6 +167,8 @@ The startup task `Pete's Repair - Check for Windows Updates at Startup` stays re
 | `-ExtendedFull` | Run Extended Full mode: Toolkit plus Windows updates and the five-stage disk check |
 | `-InstallUpdates` | Search, download, and install Windows updates in any mode |
 | `-IncludeDriverUpdates` | Include driver updates when installing Windows updates |
+| `-IncludeFeatureUpdates` | Also install Windows feature updates, which upgrade the Windows version and take much longer |
+| `-DismSource <text>` | Repair source for DISM, such as `WIM:D:\sources\install.wim:1`. Default: Windows Update |
 | `-ResetBase` | Run DISM /ResetBase. Installed updates can no longer be uninstalled |
 | `-ClearSignInData` | Remove browser cookies and saved sessions in any mode |
 | `-LogDirectory <text>` | Folder for the run log. Default: `C:\ProgramData\PetesRepair\Logs` |
