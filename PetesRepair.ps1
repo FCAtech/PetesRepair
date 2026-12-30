@@ -7,7 +7,7 @@
     Copyright (c) 2026 Harold Neel
 
     Pete's Repair cleans and repairs a Windows PC. It elevates itself, runs the
-    selected mode, writes a detailed log and a Matrix-themed results.html report, and
+    selected mode, writes a detailed log and a black-and-blue results.html report, and
     schedules a one-time logon script that trims solid-state drives, opens the
     report, and deletes itself.
 
@@ -150,6 +150,9 @@
 .PARAMETER SkipOpenReportOnLogon
     Do not open the HTML report at the next logon.
 
+.PARAMETER SkipFailedUpdateCheck
+    Do not check for failed Windows updates after the restart.
+
 .PARAMETER SkipTrim
     Do not run TRIM on solid-state drives at the next logon.
 
@@ -250,6 +253,8 @@ param(
     [switch]$SkipUpdateScanTask,
     # Do not open the HTML report at the next logon.
     [switch]$SkipOpenReportOnLogon,
+    # Do not check for failed Windows updates after the restart.
+    [switch]$SkipFailedUpdateCheck,
     # Do not run TRIM on solid-state drives at the next logon.
     [switch]$SkipTrim
 )
@@ -264,7 +269,7 @@ $ProgressPreference = 'SilentlyContinue'
 $script:BoundParameters = @{}
 foreach ($boundKey in @($PSBoundParameters.Keys)) { $script:BoundParameters[$boundKey] = $PSBoundParameters[$boundKey] }
 
-$script:Version = '6.0'
+$script:Version = '6.1'
 $script:Copyright = 'Copyright (c) 2026 Harold Neel'
 $programDataRoot = $env:ProgramData
 if ([string]::IsNullOrWhiteSpace($programDataRoot)) {
@@ -318,6 +323,7 @@ $script:Stats = @{
     UpdatesInstalled   = 0
     UpdatesFailed      = 0
     UpdateTitles       = New-Object System.Collections.Generic.List[string]
+    UpdateAttempts     = New-Object System.Collections.Generic.List[object]
     DiskHealth         = New-Object System.Collections.Generic.List[string]
     PendingReboot      = New-Object System.Collections.Generic.List[string]
     WindowsCaption     = ''
@@ -360,6 +366,7 @@ $script:Settings = @{
     SkipWindowsUpdate            = $false
     SkipUpdateScanTask           = $false
     SkipOpenReportOnLogon        = $false
+    SkipFailedUpdateCheck        = $false
     SkipTrim                     = $false
 }
 
@@ -671,6 +678,7 @@ Every other mode starts right away. Pass a mode switch to skip the menu.
   -SkipWindowsUpdate             Skip searching, downloading, and installing Windows updates.
   -SkipUpdateScanTask            Do not register the startup Windows Update scan task.
   -SkipOpenReportOnLogon         Do not open the HTML report at the next logon.
+  -SkipFailedUpdateCheck         Do not check for failed Windows updates after the restart.
   -SkipTrim                      Do not run TRIM on solid-state drives at the next logon.
   -WhatIf                        Show planned actions. Do not change the PC, restart, or delete the script.
 
@@ -744,7 +752,7 @@ function Import-BoundSettings {
         'SkipUpdateReset', 'SkipOldUpdateFolderRemoval', 'SkipDism', 'SkipSfc',
         'SkipProfileCleanup', 'SkipBrowserCache', 'SkipComponentCleanup', 'SkipWmi',
         'SkipSearchRebuild', 'SkipPolicyRefresh', 'SkipNetworkReset', 'SkipWindowsUpdate',
-        'SkipUpdateScanTask', 'SkipOpenReportOnLogon', 'SkipTrim'
+        'SkipUpdateScanTask', 'SkipOpenReportOnLogon', 'SkipTrim', 'SkipFailedUpdateCheck'
     )) {
         if (Test-Bound $name) {
             $value = $script:BoundParameters[$name]
@@ -1143,43 +1151,13 @@ function Initialize-RepairLogging {
     Write-RepairLog -Message ("Command line switches: {0}" -f (($script:BoundParameters.Keys | Sort-Object) -join ', '))
 }
 
-# ASCII art of a 1980s PC on the fritz, with PetesRepair.ps1 around it.
-function Get-RepairAsciiArt {
-    $art = @'
-     . : 1 0 1 : .      P E T E ' S   R E P A I R      . : 0 1 0 : .
-    PetesRepair.ps1                                        PetesRepair.ps1
-
-    +--------------------------------------------------------------------+
-    |   .------------------------------------------------------------.   |
-    |   |                                                            |   |
-    |   | C:\> _                                                     |   |
-    |   | BAD COMMAND OR FILE NAME                                   |   |
-    |   | GENERAL FAILURE READING DRIVE C                            |   |
-    |   | :: * ::    NO SIGNAL    :: * ::     * static *             |   |
-    |   | ////  flicker  ////         screen tearing                 |   |
-    |   |                                                            |   |
-    |   '------------------------------------------------------------'   |
-    |       (o)                                           [ POWER ]      |
-    +--------------------------------------------------------------------+
-    +--------------------------------------------------------------------+
-    |   [####]  5.25in floppy      1984 PC      PETE'S REPAIR   [||||]   |
-    +--------------------------------------------------------------------+
-    +--------------------------------------------------------------------+
-    |  QWERTY   [][][][][][][][][][][][][][][]    ENTER     SPACE        |
-    +____________________________________________________________________+
-
-    PetesRepair.ps1     cleanup   DISM   SFC   chkdsk      PetesRepair.ps1
-'@
-    return @($art -split '\r?\n')
-}
-
-# Show the Matrix banner and pause so it can be read.
+# Show the copyright banner and pause so it can be read.
 function Show-RepairBanner {
     Write-Screen ''
-    foreach ($line in (Get-RepairAsciiArt)) { Write-Screen $line }
-    Write-Screen ''
+    Write-Screen '============================================================'
     Write-Screen ("  PETE'S REPAIR  {0}" -f $script:Version)
     Write-Screen ("  {0}" -f $script:Copyright)
+    Write-Screen '============================================================'
     Write-Screen ''
 
     $seconds = [int]$script:Settings.StartupPauseSeconds
@@ -1234,6 +1212,7 @@ function Edit-RepairSettings {
         SkipRestorePoint      = 'Create a restore point first?'
         SkipOpenReportOnLogon = 'Open the HTML report at the next logon?'
         SkipTrim              = 'Run TRIM on solid-state drives at the next logon?'
+        SkipFailedUpdateCheck = 'Check for failed Windows updates after the restart?'
     }
     foreach ($name in $inverted.Keys) {
         if (-not (Test-Bound $name)) {
@@ -2688,6 +2667,13 @@ function Install-WindowsUpdates {
 
         $null = Invoke-UpdateJob -Worker $session.CreateUpdateDownloader() -UpdateList $found -Kind 'Download'
         $ready = @($found | Where-Object { $_.IsDownloaded })
+        # Record every attempted update. 4 marks one that never downloaded.
+        $attempts = @()
+        foreach ($update in $found) {
+            $attempt = [pscustomobject]@{ Title = [string]$update.Title; KBs = @(Get-UpdateKbLabels -Update $update); ImmediateResult = 4 }
+            $script:Stats.UpdateAttempts.Add($attempt) | Out-Null
+            if ($update.IsDownloaded) { $attempts += $attempt }
+        }
         $script:Stats.UpdatesDownloaded = $ready.Count
         Write-RepairLog -Message ("Windows Update downloaded {0}." -f $ready.Count)
 
@@ -2697,6 +2683,7 @@ function Install-WindowsUpdates {
             $results = @(Invoke-UpdateJob -Worker $session.CreateUpdateInstaller() -UpdateList $ready -Kind 'Install')
             for ($i = 0; $i -lt $ready.Count; $i++) {
                 $one = $results[$i]
+                $attempts[$i].ImmediateResult = [int]$one.ResultCode
                 # 2 is succeeded and 3 is succeeded with errors.
                 if ($one.ResultCode -eq 2 -or $one.ResultCode -eq 3) {
                     $installed++
@@ -2712,6 +2699,9 @@ function Install-WindowsUpdates {
         Write-Screen ("    Updates installed: {0} of {1}" -f $installed, $found.Count)
 
         $detail = 'Found {0}, downloaded {1}, installed {2}, failed {3}.' -f $found.Count, $ready.Count, $installed, $failed
+        if (-not $script:Settings.SkipReboot -and -not $script:Settings.SkipFailedUpdateCheck) {
+            $detail += ' Failed KBs are checked again after the restart.'
+        }
         if ($failed -gt 0) { Add-StepResult -Name 'Windows Update' -Status 'WARN' -Detail $detail }
         else { Add-StepResult -Name 'Windows Update' -Status 'OK' -Detail $detail }
     }
@@ -2720,6 +2710,158 @@ function Install-WindowsUpdates {
         Write-RepairError -Context 'Windows Update' -ErrorRecord $_
         Add-StepResult -Name 'Windows Update' -Status 'FAIL' -Detail $_.Exception.Message
     }
+}
+
+# Return the KB labels for one Windows Update, or an empty list when none are named.
+function Get-UpdateKbLabels {
+    param($Update)
+
+    $labels = New-Object System.Collections.Generic.List[string]
+    try {
+        foreach ($id in @($Update.KBArticleIDs)) {
+            $text = [string]$id
+            if (-not [string]::IsNullOrWhiteSpace($text)) {
+                if ($text -notmatch '^KB') { $text = 'KB' + $text }
+                if (-not $labels.Contains($text)) { $labels.Add($text) | Out-Null }
+            }
+        }
+    }
+    catch {
+        # Some updates do not expose KBArticleIDs.
+    }
+    if ($labels.Count -eq 0 -and ([string]$Update.Title -match 'KB\d+')) {
+        $labels.Add($Matches[0]) | Out-Null
+    }
+    return @($labels)
+}
+
+# True when this run attempted updates and the failed-update check is wanted.
+function Test-FailedUpdateCheck {
+    return ($script:Stats.UpdateAttempts.Count -gt 0 -and -not $script:Settings.SkipFailedUpdateCheck -and $script:ReportWritten -and -not $WhatIfPreference)
+}
+
+# Build the code that finds failed updates and lists each KB on its own line.
+# The same code runs now when the restart is skipped, or inside the logon script.
+function New-FailedUpdateCheck {
+    $updates = @()
+    foreach ($attempt in $script:Stats.UpdateAttempts) {
+        $updates += @{ Title = [string]$attempt.Title; KBs = @($attempt.KBs); ImmediateResult = [int]$attempt.ImmediateResult }
+    }
+    $manifest = @{
+        RunStartedUtc  = $script:RunStarted.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+        FailedListPath = [string](Join-Path (Split-Path -Path $script:DesktopHtml -Parent) 'failed-updates.txt')
+        Reports        = @([string]$script:DesktopHtml, [string]$script:ReportHtmlCopy)
+        Updates        = $updates
+    }
+    $json = ConvertTo-Json -InputObject $manifest -Depth 5 -Compress
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+
+    $body = @'
+$manifest = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($manifestData)) | ConvertFrom-Json
+
+function Write-CheckLog([string]$Message, [string]$Level = 'INFO') {
+    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
+    try { Add-Content -LiteralPath $checkLog -Value $line -ErrorAction Stop } catch { }
+}
+
+# Windows Update history dates are in UTC.
+$since = [datetime]::ParseExact([string]$manifest.RunStartedUtc, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture).AddMinutes(-5)
+$history = [System.Collections.Generic.List[object]]::new()
+$historyOk = $false
+$searcher = $null
+try {
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $searcher = $session.CreateUpdateSearcher()
+    $count = [int]$searcher.GetTotalHistoryCount()
+    if ($count -gt 0) {
+        $rawHistory = $searcher.QueryHistory(0, [Math]::Min($count, 300))
+        for ($h = 0; $h -lt $rawHistory.Count; $h++) {
+            $entry = $rawHistory.Item($h)
+            if ($null -ne $entry -and [datetime]$entry.Date -ge $since) { $history.Add($entry) | Out-Null }
+        }
+    }
+    $historyOk = $true
+}
+catch {
+    Write-CheckLog ("Windows Update history could not be read: {0}" -f $_.Exception.Message) 'WARN'
+}
+
+$installedTitles = $null
+$failedLabels = [System.Collections.Generic.List[string]]::new()
+foreach ($attempt in @($manifest.Updates)) {
+    $title = [string]$attempt.Title
+    $labels = @($attempt.KBs | Where-Object { $_ })
+    if ($labels.Count -eq 0) { $labels = @($title) }
+
+    # History is newest first, so the first match is the latest result.
+    $latest = $null
+    foreach ($entry in $history) {
+        $entryTitle = [string]$entry.Title
+        $matched = ($entryTitle -eq $title)
+        if (-not $matched) {
+            foreach ($kb in $labels) {
+                if ($entryTitle.Contains([string]$kb)) { $matched = $true; break }
+            }
+        }
+        if ($matched) { $latest = $entry; break }
+    }
+
+    $immediate = [int]$attempt.ImmediateResult
+    $isFailed = ($immediate -ne 2 -and $immediate -ne 3)
+    if ($historyOk -and $null -ne $latest) {
+        # 4 is failed and 5 is aborted. 1 means the install is still in progress.
+        $code = [int]$latest.ResultCode
+        $isFailed = ($code -eq 4 -or $code -eq 5)
+    }
+    elseif ($historyOk -and $isFailed) {
+        if ($null -eq $installedTitles) {
+            $installedTitles = @()
+            try {
+                $searcher.Online = $false
+                $installed = $searcher.Search('IsInstalled=1 and IsHidden=0')
+                for ($u = 0; $u -lt $installed.Updates.Count; $u++) { $installedTitles += [string]$installed.Updates.Item($u).Title }
+            }
+            catch { Write-CheckLog ("Installed updates could not be read: {0}" -f $_.Exception.Message) 'WARN' }
+        }
+        if ($installedTitles -contains $title) { $isFailed = $false }
+    }
+
+    if ($isFailed) {
+        foreach ($label in $labels) {
+            if (-not $failedLabels.Contains([string]$label)) { $failedLabels.Add([string]$label) | Out-Null }
+        }
+        Write-CheckLog ("Failed update: {0}" -f ($labels -join ', ')) 'WARN'
+    }
+}
+
+if ($failedLabels.Count -eq 0) {
+    $listText = @('No Windows updates failed.')
+    $block = '<p>No Windows updates failed.</p>'
+}
+else {
+    $listText = $failedLabels.ToArray()
+    $items = foreach ($label in $failedLabels) { '<li>{0}</li>' -f [Net.WebUtility]::HtmlEncode($label) }
+    $block = "<ul class=`"fail-list`">`r`n" + (@($items) -join "`r`n") + "`r`n</ul>"
+}
+
+try { Set-Content -LiteralPath ([string]$manifest.FailedListPath) -Value $listText -Encoding UTF8 -ErrorAction Stop }
+catch { Write-CheckLog ("Could not write the failed update list: {0}" -f $_.Exception.Message) 'WARN' }
+
+$replacement = ("<!-- FAILED_UPDATES_BEGIN -->`r`n{0}`r`n<!-- FAILED_UPDATES_END -->" -f $block).Replace('$', '$$')
+foreach ($report in @($manifest.Reports)) {
+    if (-not $report -or -not (Test-Path -LiteralPath $report)) { continue }
+    try {
+        $html = Get-Content -LiteralPath $report -Raw -Encoding UTF8 -ErrorAction Stop
+        $html = [regex]::Replace($html, '(?s)<!-- FAILED_UPDATES_BEGIN -->.*?<!-- FAILED_UPDATES_END -->', $replacement)
+        $html = [regex]::Replace($html, '(?s)<!-- FAILED_COUNT_BEGIN -->.*?<!-- FAILED_COUNT_END -->', ('<!-- FAILED_COUNT_BEGIN -->{0}<!-- FAILED_COUNT_END -->' -f $failedLabels.Count))
+        Set-Content -LiteralPath $report -Value $html -Encoding UTF8 -ErrorAction Stop
+    }
+    catch { Write-CheckLog ("Could not update {0}: {1}" -f $report, $_.Exception.Message) 'WARN' }
+}
+Write-CheckLog ("Failed Windows updates: {0}" -f $failedLabels.Count)
+'@
+    $log = "'" + ([string]$script:LogFile).Replace("'", "''") + "'"
+    return ("& {{`r`n`$manifestData = '{0}'`r`n`$checkLog = {1}`r`n" -f $encoded, $log) + $body + "`r`n}"
 }
 
 # Collect recent disk, file-system, bugcheck, and Windows Update events.
@@ -2762,7 +2904,7 @@ function ConvertTo-HtmlText {
     return [System.Net.WebUtility]::HtmlEncode($Text)
 }
 
-# Build the Matrix-themed HTML report.
+# Build the black-and-blue HTML report. CSS is embedded in the file.
 function New-ResultsHtml {
     $freeAfter = Get-SystemDriveFreeBytes
     $script:FreeBytesAfter = $freeAfter
@@ -2841,106 +2983,211 @@ function New-ResultsHtml {
     $browserList = 'None'
     if ($script:Stats.BrowsersFound.Count -gt 0) { $browserList = ($script:Stats.BrowsersFound -join '; ') }
 
+    $failedUpdateNote = 'No updates were installed in this run.'
+    if (-not $script:Plan.Updates) {
+        $failedUpdateNote = 'Windows Update was not part of this run.'
+    }
+    elseif ($script:Stats.UpdateAttempts.Count -gt 0) {
+        if ($script:Settings.SkipFailedUpdateCheck) { $failedUpdateNote = 'The failed update check was skipped.' }
+        elseif ($script:Settings.SkipReboot) { $failedUpdateNote = 'Failed updates are checked when this report is written, because the restart was skipped.' }
+        else { $failedUpdateNote = 'Failed updates are checked after the restart. Each failed KB is listed on its own line.' }
+    }
+
     $html = @"
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pete's Repair results</title>
-<style>
-body { margin: 0; font-family: Consolas, "Lucida Console", "Courier New", monospace; background: #000000; color: #8cdcff; }
-header { padding: 22px 20px 18px; background: #000000; border-bottom: 1px solid #1e7fbf; }
-h1 { margin: 12px 0 6px; font-size: 28px; color: #b6ecff; font-weight: normal; }
-.sub { color: #8cdcff; }
-pre.ascii { margin: 0; color: #8cdcff; font-size: clamp(7px, 1.85vw, 15px); line-height: 1.15; text-shadow: 0 0 8px rgba(90, 200, 255, 0.55); overflow-x: auto; }
-@media (max-width: 820px) { header { padding: 12px 8px; } pre.ascii { font-size: 8px; } }
-main { padding: 20px; max-width: 1100px; margin: 0 auto; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-.card { background: #000000; border: 1px solid #1e7fbf; border-radius: 8px; padding: 14px; }
-.card .label { color: #8cdcff; font-size: 13px; }
-.card .value { font-size: 22px; margin-top: 6px; color: #b6ecff; }
-section { margin-top: 22px; background: #000000; border: 1px solid #1e7fbf; border-radius: 8px; padding: 16px; }
-h2 { margin-top: 0; color: #b6ecff; font-size: 18px; font-weight: normal; }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 8px; border-bottom: 1px solid #14527a; vertical-align: top; color: #8cdcff; }
-th { color: #b6ecff; }
-tr.ok td:nth-child(2) { color: #7dffc8; }
-tr.warn td:nth-child(2) { color: #ffe08a; }
-tr.fail td:nth-child(2) { color: #ff9b9b; }
-ul { padding-left: 18px; }
-a { color: #b6ecff; }
-footer { padding: 16px 20px 28px; color: #8cdcff; text-align: center; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pete's Repair results</title>
+  <style>
+    :root {
+      --bg: #000000;
+      --panel: #041018;
+      --line: #1c6fa8;
+      --text: #8cdcff;
+      --strong: #c5efff;
+      --muted: #6eb6dc;
+      --ok: #7dffc8;
+      --warn: #ffe08a;
+      --fail: #ff9b9b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", Calibri, Arial, sans-serif;
+      line-height: 1.5;
+    }
+    header {
+      padding: 32px 24px 24px;
+      border-bottom: 1px solid var(--line);
+      background: linear-gradient(180deg, #03141f 0%, #000000 100%);
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; }
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--muted);
+      font-size: 13px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+    h1 {
+      margin: 0 0 8px;
+      color: var(--strong);
+      font-size: 32px;
+      font-weight: 600;
+    }
+    .sub { margin: 0; color: var(--text); }
+    main { padding: 24px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+    .card, section {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+    .card { padding: 16px; }
+    .card .label {
+      color: var(--muted);
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    .card .value {
+      margin-top: 6px;
+      color: var(--strong);
+      font-size: 24px;
+      font-weight: 600;
+    }
+    section { margin-top: 18px; padding: 18px 18px 8px; }
+    h2 {
+      margin: 0 0 12px;
+      color: var(--strong);
+      font-size: 18px;
+      font-weight: 600;
+    }
+    dl.summary {
+      display: grid;
+      grid-template-columns: 180px 1fr;
+      gap: 8px 16px;
+      margin: 0 0 12px;
+    }
+    dl.summary dt { color: var(--muted); }
+    dl.summary dd { margin: 0; color: var(--text); }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+    th, td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid #12384f;
+      vertical-align: top;
+      color: var(--text);
+    }
+    th { color: var(--strong); font-weight: 600; }
+    tr.ok td:nth-child(2) { color: var(--ok); font-weight: 600; }
+    tr.warn td:nth-child(2) { color: var(--warn); font-weight: 600; }
+    tr.fail td:nth-child(2) { color: var(--fail); font-weight: 600; }
+    ul { margin: 0 0 12px; padding-left: 18px; }
+    li { margin: 0 0 6px; }
+    h3 { margin: 16px 0 8px; color: var(--strong); font-size: 16px; font-weight: 600; }
+    ul.fail-list li { color: var(--fail); font-weight: 600; }
+    footer {
+      padding: 8px 24px 28px;
+      color: var(--muted);
+      text-align: center;
+    }
+    @media (max-width: 640px) {
+      h1 { font-size: 26px; }
+      dl.summary { grid-template-columns: 1fr; gap: 2px 0; }
+      dl.summary dd { margin-bottom: 8px; }
+    }
+  </style>
 </head>
 <body>
-<header>
-<pre class="ascii">$(ConvertTo-HtmlText ((Get-RepairAsciiArt) -join "`n"))</pre>
-<h1>Pete's Repair results</h1>
-<div class="sub">$(ConvertTo-HtmlText $script:Copyright) | Version $(ConvertTo-HtmlText $script:Version) | Mode $(ConvertTo-HtmlText $script:SelectedMode)</div>
-</header>
-<main>
-<div class="grid">
-<div class="card"><div class="label">Disk Cleanup</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.DiskCleanupBytes))</div></div>
-<div class="card"><div class="label">Direct deletes</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.DirectDeleteBytes))</div></div>
-<div class="card"><div class="label">Old restore points</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.RestorePointBytes))</div></div>
-<div class="card"><div class="label">Total cleaned</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $totalCleaned))</div></div>
-<div class="card"><div class="label">Updates found</div><div class="value">$($script:Stats.UpdatesFound)</div></div>
-<div class="card"><div class="label">Updates downloaded</div><div class="value">$($script:Stats.UpdatesDownloaded)</div></div>
-<div class="card"><div class="label">Updates installed</div><div class="value">$($script:Stats.UpdatesInstalled)</div></div>
-</div>
-<section>
-<h2>Run summary</h2>
-<p>Computer: $(ConvertTo-HtmlText $env:COMPUTERNAME)<br>
-Windows: $(ConvertTo-HtmlText $script:Stats.WindowsCaption) ($(ConvertTo-HtmlText $script:Stats.WindowsVersion))<br>
-Free space before: $(ConvertTo-HtmlText (Format-ByteSize $script:FreeBytesBefore))<br>
-Free space after: $(ConvertTo-HtmlText (Format-ByteSize $freeAfter))<br>
-Elapsed: $(ConvertTo-HtmlText $elapsed.ToString('hh\:mm\:ss'))<br>
-Pending restart: $(ConvertTo-HtmlText $pendingText)<br>
-Disk health: $(ConvertTo-HtmlText $diskText)<br>
-Profiles: $(ConvertTo-HtmlText $profileList)<br>
-Browsers: $(ConvertTo-HtmlText $browserList)<br>
-Log: $(ConvertTo-HtmlText $script:LogFile)</p>
-</section>
-<section>
-<h2>Cleanup by profile</h2>
-<table><thead><tr><th>Profile</th><th>Cleaned</th></tr></thead><tbody>
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">Pete's Repair</p>
+      <h1>Results</h1>
+      <p class="sub">$(ConvertTo-HtmlText $script:Copyright) &middot; Version $(ConvertTo-HtmlText $script:Version) &middot; Mode $(ConvertTo-HtmlText $script:SelectedMode)</p>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="grid">
+      <div class="card"><div class="label">Disk Cleanup</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.DiskCleanupBytes))</div></div>
+      <div class="card"><div class="label">Direct deletes</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.DirectDeleteBytes))</div></div>
+      <div class="card"><div class="label">Old restore points</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.RestorePointBytes))</div></div>
+      <div class="card"><div class="label">Total cleaned</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $totalCleaned))</div></div>
+      <div class="card"><div class="label">Updates found</div><div class="value">$($script:Stats.UpdatesFound)</div></div>
+      <div class="card"><div class="label">Updates downloaded</div><div class="value">$($script:Stats.UpdatesDownloaded)</div></div>
+      <div class="card"><div class="label">Updates installed</div><div class="value">$($script:Stats.UpdatesInstalled)</div></div>
+    </div>
+    <section>
+      <h2>Run summary</h2>
+      <dl class="summary">
+        <dt>Computer</dt><dd>$(ConvertTo-HtmlText $env:COMPUTERNAME)</dd>
+        <dt>Windows</dt><dd>$(ConvertTo-HtmlText $script:Stats.WindowsCaption) ($(ConvertTo-HtmlText $script:Stats.WindowsVersion))</dd>
+        <dt>Free space before</dt><dd>$(ConvertTo-HtmlText (Format-ByteSize $script:FreeBytesBefore))</dd>
+        <dt>Free space after</dt><dd>$(ConvertTo-HtmlText (Format-ByteSize $freeAfter))</dd>
+        <dt>Elapsed</dt><dd>$(ConvertTo-HtmlText $elapsed.ToString('hh\:mm\:ss'))</dd>
+        <dt>Pending restart</dt><dd>$(ConvertTo-HtmlText $pendingText)</dd>
+        <dt>Disk health</dt><dd>$(ConvertTo-HtmlText $diskText)</dd>
+        <dt>Profiles</dt><dd>$(ConvertTo-HtmlText $profileList)</dd>
+        <dt>Browsers</dt><dd>$(ConvertTo-HtmlText $browserList)</dd>
+        <dt>Log</dt><dd>$(ConvertTo-HtmlText $script:LogFile)</dd>
+      </dl>
+    </section>
+    <section>
+      <h2>Cleanup by profile</h2>
+      <table>
+        <thead><tr><th>Profile</th><th>Cleaned</th></tr></thead>
+        <tbody>
 $($profileRows.ToString())
-</tbody></table>
-</section>
-<section>
-<h2>Steps</h2>
-<table><thead><tr><th>Step</th><th>Status</th><th>Detail</th><th>Time</th></tr></thead><tbody>
+        </tbody>
+      </table>
+    </section>
+    <section>
+      <h2>Steps</h2>
+      <table>
+        <thead><tr><th>Step</th><th>Status</th><th>Detail</th><th>Time</th></tr></thead>
+        <tbody>
 $($stepRows.ToString())
-</tbody></table>
-</section>
-<section>
-<h2>Windows updates</h2>
-<p>Found $($script:Stats.UpdatesFound), downloaded $($script:Stats.UpdatesDownloaded), installed $($script:Stats.UpdatesInstalled), failed $($script:Stats.UpdatesFailed).</p>
-<ul>
+        </tbody>
+      </table>
+    </section>
+    <section>
+      <h2>Windows updates</h2>
+      <p>Found $($script:Stats.UpdatesFound), downloaded $($script:Stats.UpdatesDownloaded), installed $($script:Stats.UpdatesInstalled), failed <!-- FAILED_COUNT_BEGIN -->$($script:Stats.UpdatesFailed)<!-- FAILED_COUNT_END -->.</p>
+      <ul>
 $($updateRows.ToString())
-</ul>
-</section>
-<section>
-<h2>Locked items</h2>
-<ul>
+      </ul>
+      <h3>Failed updates</h3>
+      <!-- FAILED_UPDATES_BEGIN -->
+      <p>$(ConvertTo-HtmlText $failedUpdateNote)</p>
+      <!-- FAILED_UPDATES_END -->
+    </section>
+    <section>
+      <h2>Locked items</h2>
+      <ul>
 $($lockedRows.ToString())
-</ul>
-</section>
-<section>
-<h2>Errors</h2>
-<ul>
+      </ul>
+    </section>
+    <section>
+      <h2>Errors</h2>
+      <ul>
 $($errorRows.ToString())
-</ul>
-</section>
-<section>
-<h2>Recent events</h2>
-<ul>
+      </ul>
+    </section>
+    <section>
+      <h2>Recent events</h2>
+      <ul>
 $($eventRows.ToString())
-</ul>
-</section>
-</main>
-<footer>$(ConvertTo-HtmlText $script:Copyright)</footer>
+      </ul>
+    </section>
+  </main>
+  <footer>$(ConvertTo-HtmlText $script:Copyright)</footer>
 </body>
 </html>
 "@
@@ -3001,7 +3248,7 @@ function Save-ResultsFiles {
 
 # Build the one-time script that trims solid-state drives, opens the report, and deletes itself.
 function New-LogonScript {
-    param([string]$ReportPath, [string]$UserId, [bool]$RunTrim, [bool]$AsSystem)
+    param([string]$ReportPath, [string]$UserId, [bool]$RunTrim, [bool]$AsSystem, [string]$UpdateCheck = '')
 
     $quote = { param($v) "'" + ([string]$v).Replace("'", "''") + "'" }
     $header = @(
@@ -3050,6 +3297,11 @@ try {
         catch { Write-LogonLog ("TRIM could not run: {0}" -f $_.Exception.Message) 'WARN' }
     }
 
+    try {
+#UPDATECHECK#
+    }
+    catch { Write-LogonLog ("Failed update check: {0}" -f $_.Exception.Message) 'WARN' }
+
     if ($reportPath -and (Test-Path -LiteralPath $reportPath)) {
         # Give the desktop a moment to finish loading.
         Start-Sleep -Seconds 10
@@ -3078,7 +3330,7 @@ finally {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
 }
 '@
-    return $header + "`r`n" + $body
+    return $header + "`r`n" + $body.Replace('#UPDATECHECK#', $UpdateCheck)
 }
 
 # Schedule the one-time logon script.
@@ -3086,7 +3338,9 @@ function Register-ReportOpenTask {
     $reportPath = ''
     if (-not $script:Settings.SkipOpenReportOnLogon -and $script:ReportWritten) { $reportPath = [string]$script:DesktopHtml }
     $runTrim = -not $script:Settings.SkipTrim
-    if (-not $reportPath -and -not $runTrim) {
+    $updateCheck = ''
+    if ((Test-FailedUpdateCheck) -and -not $script:Settings.SkipReboot) { $updateCheck = New-FailedUpdateCheck }
+    if (-not $reportPath -and -not $runTrim -and -not $updateCheck) {
         Add-StepResult -Name 'Next logon task' -Status 'SKIP' -Detail 'Skipped by setting.'
         return
     }
@@ -3109,7 +3363,7 @@ function Register-ReportOpenTask {
 
         # TRIM needs administrator rights. When another account approved elevation, run as SYSTEM.
         $asSystem = ($userId -ne $adminId)
-        $content = New-LogonScript -ReportPath $reportPath -UserId $userId -RunTrim $runTrim -AsSystem $asSystem
+        $content = New-LogonScript -ReportPath $reportPath -UserId $userId -RunTrim $runTrim -AsSystem $asSystem -UpdateCheck $updateCheck
         Write-TaskScript -Path $script:LogonHelperPath -Content $content
 
         $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -3131,6 +3385,7 @@ function Register-ReportOpenTask {
 
         $work = @()
         if ($runTrim) { $work += 'TRIM will run on solid-state drives' }
+        if ($updateCheck) { $work += 'failed Windows updates will be checked' }
         if ($reportPath) { $work += 'the report will open' }
         Add-StepResult -Name 'Next logon task' -Status 'OK' -Detail ("When {0} logs on next, {1}." -f $userId, ($work -join ' and '))
     }
@@ -3535,6 +3790,19 @@ try {
     Register-ReportOpenTask
     if ($reportOk) {
         try { Save-ResultsFiles } catch { Write-RepairError -Context 'Results report' -ErrorRecord $_ }
+    }
+
+    # Check now when there is no restart to wait for, or when the logon task could not be created.
+    if ((Test-FailedUpdateCheck) -and ($script:Settings.SkipReboot -or $script:StepResults[$script:StepResults.Count - 1].Status -ne 'OK')) {
+        Write-Screen 'Checking for failed updates...'
+        try {
+            & ([scriptblock]::Create((New-FailedUpdateCheck)))
+            $tail = @(Get-Content -LiteralPath $script:LogFile | Where-Object { $_ -match 'Failed update:|Failed Windows updates:' })
+            foreach ($copy in @($script:ReportLogCopy, $script:DesktopLog)) {
+                if ($tail.Count -gt 0) { Add-Content -LiteralPath $copy -Value $tail -Encoding UTF8 }
+            }
+        }
+        catch { Write-RepairError -Context 'Failed update check' -ErrorRecord $_ }
     }
 
     Write-Screen ''
