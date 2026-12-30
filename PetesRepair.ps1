@@ -7,61 +7,79 @@
     Copyright (c) 2026 Harold Neel
 
     Pete's Repair cleans and repairs a Windows PC. It elevates itself, runs the
-    selected mode, writes a detailed log and a Matrix-themed results.html report,
-    and schedules that report to open the next time the user logs on.
+    selected mode, writes a detailed log and a Matrix-themed results.html report, and
+    schedules a one-time logon script that trims solid-state drives, opens the
+    report, and deletes itself.
 
-    With no mode switch, a blue-on-black menu asks for the mode and any setting
-    that was not passed as a switch. A mode switch skips the menu and uses
-    defaults for settings that were not passed.
+    With no mode switch, a blue-on-black menu asks for the mode. Custom lets you pick
+    categories and change settings. Every other mode starts right away.
 
     Modes:
-        Repair   Disk Cleanup, print spooler, Windows Update cache, DISM, SFC
-        Full     Repair, every profile cache, browser caches
-        Toolkit  Full, component store, network reset, WMI, Store, Search,
-                 Group Policy, and browser cookies and saved sessions
+        Custom        Pick categories such as freeing up space or Windows repairs
+        Repair        Disk Cleanup, print spooler, Windows Update cache, DISM, SFC
+        Full          Repair, every profile cache, browser caches
+        Toolkit       Full, component store, network reset, WMI, Search,
+                      Group Policy, and browser cookies and saved sessions
+        ExtendedFull  Toolkit, Windows updates, and the five-stage disk check
 
-    Every mode can also search, download, and install Windows updates.
-    The default ending schedules chkdsk /f /r, restarts, and deletes this script.
-    Copy the script before you run it.
+    Every preset mode deletes restore points older than the newest one.
+    Store app redeployment is available only in Custom mode.
+    ExtendedFull schedules chkdsk /f /r. Other modes schedule chkdsk /f.
+    The default ending restarts and deletes this script. Copy it before you run it.
 
 .PARAMETER Help
     Show this help and exit. -? also shows help.
 
+.PARAMETER Custom
+    Run Custom mode with the categories in -Categories. Without -Categories, the category picker opens.
+
+.PARAMETER Categories
+    Categories for Custom mode, comma separated: Space, WindowsRepair, UpdateRepair, Network, Services, BrowserCache, BrowserSignIn, StoreApps, Updates, DiskCheck.
+
 .PARAMETER Repair
-    Run Repair mode and skip the menu.
+    Run Repair mode: disk cleanup, print spooler, update cache reset, DISM, SFC.
 
 .PARAMETER Full
-    Run Full mode and skip the menu.
+    Run Full mode: Repair plus every profile cache and browser cache.
 
 .PARAMETER Toolkit
-    Run Toolkit mode and skip the menu.
+    Run Toolkit mode: Full plus component store, network, WMI, Search, policy, and sign-in cleanup.
 
-.PARAMETER ResetBase
-    Run DISM /ResetBase. This prevents uninstalling updates that are already installed.
+.PARAMETER ExtendedFull
+    Run Extended Full mode: Toolkit plus Windows updates and the five-stage disk check.
 
-.PARAMETER ClearSignInData
-    Remove browser cookies and saved sessions even when the mode is not Toolkit.
+.PARAMETER InstallUpdates
+    Search, download, and install Windows updates in any mode.
 
 .PARAMETER IncludeDriverUpdates
-    Include driver updates in the Windows Update download and install pass.
+    Include driver updates when installing Windows updates.
+
+.PARAMETER ResetBase
+    Run DISM /ResetBase. Installed updates can no longer be uninstalled.
+
+.PARAMETER ClearSignInData
+    Remove browser cookies and saved sessions in any mode.
 
 .PARAMETER LogDirectory
-    Folder for the run log and transcript. Default: C:\ProgramData\PetesRepair\Logs
+    Folder for the run log. Default: C:\ProgramData\PetesRepair\Logs
 
 .PARAMETER ReportDirectory
-    Folder for the timestamped HTML report and log copy. Default: C:\ProgramData\PetesRepair\Reports
+    Folder for the timestamped report and log copy. Default: C:\ProgramData\PetesRepair\Reports
 
 .PARAMETER DesktopDirectory
-    Folder that receives results.html and the desktop log copy. Default: the logged-on user's desktop.
+    Folder for results.html and the desktop log. Default: the logged-on user's desktop.
 
 .PARAMETER ResultsFileName
     Desktop report file name. Default: results.html
 
+.PARAMETER TextColor
+    Console text color on the black background. Default: Cyan, a high-visibility blue.
+
 .PARAMETER StartupPauseSeconds
-    Seconds to show the copyright banner before work starts. Default: 5. Use 0 to skip the pause.
+    Banner pause in seconds. Default: 5. Use 0 to skip.
 
 .PARAMETER RebootDelaySeconds
-    Seconds before the restart. Default: 15.
+    Restart delay in seconds. Default: 15.
 
 .PARAMETER SkipReboot
     Do not restart when the run finishes.
@@ -70,13 +88,19 @@
     Do not schedule a disk check.
 
 .PARAMETER ChkdskFixOnly
-    Schedule chkdsk /f without the /r surface scan.
+    Force the three-stage disk check (chkdsk /f).
+
+.PARAMETER ChkdskFullScan
+    Force the five-stage disk check (chkdsk /f /r).
 
 .PARAMETER KeepScript
     Leave this script on disk after the run.
 
 .PARAMETER SkipRestorePoint
     Do not create a restore point.
+
+.PARAMETER SkipRestorePointCleanup
+    Do not delete restore points older than the newest one.
 
 .PARAMETER SkipDiskCleanup
     Skip Disk Cleanup.
@@ -86,6 +110,9 @@
 
 .PARAMETER SkipUpdateReset
     Skip the Windows Update cache reset.
+
+.PARAMETER SkipOldUpdateFolderRemoval
+    Leave renamed update cache folders on disk.
 
 .PARAMETER SkipDism
     Skip DISM CheckHealth and RestoreHealth.
@@ -99,6 +126,21 @@
 .PARAMETER SkipBrowserCache
     Skip browser cache cleanup.
 
+.PARAMETER SkipComponentCleanup
+    Skip DISM component store cleanup.
+
+.PARAMETER SkipWmi
+    Skip the WMI check.
+
+.PARAMETER SkipSearchRebuild
+    Skip the Windows Search rebuild.
+
+.PARAMETER SkipPolicyRefresh
+    Skip the Group Policy refresh.
+
+.PARAMETER SkipNetworkReset
+    Skip the network reset.
+
 .PARAMETER SkipWindowsUpdate
     Skip searching, downloading, and installing Windows updates.
 
@@ -106,72 +148,123 @@
     Do not register the startup Windows Update scan task.
 
 .PARAMETER SkipOpenReportOnLogon
-    Do not schedule results.html to open at the next logon.
+    Do not open the HTML report at the next logon.
 
-.PARAMETER SkipOldUpdateFolderRemoval
-    Leave renamed SoftwareDistribution and catroot2 folders on disk.
+.PARAMETER SkipTrim
+    Do not run TRIM on solid-state drives at the next logon.
 
 .EXAMPLE
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1
 
 .EXAMPLE
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Full
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -ExtendedFull
 
 .EXAMPLE
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Toolkit -LogDirectory D:\RepairLogs -KeepScript -SkipReboot
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Custom -Categories Space,WindowsRepair -SkipReboot -KeepScript
 
 .EXAMPLE
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Help
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    # Show help and exit.
+    # Show this help and exit. -? also shows help.
     [Alias('?')]
     [switch]$Help,
-
-    # Mode switches skip the menu. Use only one of these.
+    # Run Custom mode with the categories in -Categories. Without -Categories, the category picker opens.
+    [switch]$Custom,
+    # Categories for Custom mode, comma separated: Space, WindowsRepair, UpdateRepair, Network, Services, BrowserCache, BrowserSignIn, StoreApps, Updates, DiskCheck.
+    [string[]]$Categories,
+    # Run Repair mode: disk cleanup, print spooler, update cache reset, DISM, SFC.
     [switch]$Repair,
+    # Run Full mode: Repair plus every profile cache and browser cache.
     [switch]$Full,
+    # Run Toolkit mode: Full plus component store, network, WMI, Search, policy, and sign-in cleanup.
     [switch]$Toolkit,
-
-    # Optional repair extras.
-    [switch]$ResetBase,
-    [switch]$ClearSignInData,
+    # Run Extended Full mode: Toolkit plus Windows updates and the five-stage disk check.
+    [switch]$ExtendedFull,
+    # Search, download, and install Windows updates in any mode.
+    [switch]$InstallUpdates,
+    # Include driver updates when installing Windows updates.
     [switch]$IncludeDriverUpdates,
-
-    # Output locations.
+    # Run DISM /ResetBase. Installed updates can no longer be uninstalled.
+    [switch]$ResetBase,
+    # Remove browser cookies and saved sessions in any mode.
+    [switch]$ClearSignInData,
+    # Folder for the run log. Default: C:\ProgramData\PetesRepair\Logs
     [string]$LogDirectory,
+    # Folder for the timestamped report and log copy. Default: C:\ProgramData\PetesRepair\Reports
     [string]$ReportDirectory,
+    # Folder for results.html and the desktop log. Default: the logged-on user's desktop.
     [string]$DesktopDirectory,
+    # Desktop report file name. Default: results.html
     [string]$ResultsFileName = 'results.html',
-
-    # Timing.
+    # Console text color on the black background. Default: Cyan, a high-visibility blue.
+    [string]$TextColor = 'Cyan',
+    # Banner pause in seconds. Default: 5. Use 0 to skip.
     [int]$StartupPauseSeconds = 5,
+    # Restart delay in seconds. Default: 15.
     [int]$RebootDelaySeconds = 15,
-
-    # Ending and step switches. Omitted switches use the defaults, or the menu when no mode switch was passed.
+    # Do not restart when the run finishes.
     [switch]$SkipReboot,
+    # Do not schedule a disk check.
     [switch]$SkipChkdsk,
+    # Force the three-stage disk check (chkdsk /f).
     [switch]$ChkdskFixOnly,
+    # Force the five-stage disk check (chkdsk /f /r).
+    [switch]$ChkdskFullScan,
+    # Leave this script on disk after the run.
     [switch]$KeepScript,
+    # Do not create a restore point.
     [switch]$SkipRestorePoint,
+    # Do not delete restore points older than the newest one.
+    [switch]$SkipRestorePointCleanup,
+    # Skip Disk Cleanup.
     [switch]$SkipDiskCleanup,
+    # Skip print spooler cleanup.
     [switch]$SkipSpooler,
+    # Skip the Windows Update cache reset.
     [switch]$SkipUpdateReset,
+    # Leave renamed update cache folders on disk.
+    [switch]$SkipOldUpdateFolderRemoval,
+    # Skip DISM CheckHealth and RestoreHealth.
     [switch]$SkipDism,
+    # Skip sfc /scannow.
     [switch]$SkipSfc,
+    # Skip profile cache cleanup.
     [switch]$SkipProfileCleanup,
+    # Skip browser cache cleanup.
     [switch]$SkipBrowserCache,
+    # Skip DISM component store cleanup.
+    [switch]$SkipComponentCleanup,
+    # Skip the WMI check.
+    [switch]$SkipWmi,
+    # Skip the Windows Search rebuild.
+    [switch]$SkipSearchRebuild,
+    # Skip the Group Policy refresh.
+    [switch]$SkipPolicyRefresh,
+    # Skip the network reset.
+    [switch]$SkipNetworkReset,
+    # Skip searching, downloading, and installing Windows updates.
     [switch]$SkipWindowsUpdate,
+    # Do not register the startup Windows Update scan task.
     [switch]$SkipUpdateScanTask,
+    # Do not open the HTML report at the next logon.
     [switch]$SkipOpenReportOnLogon,
-    [switch]$SkipOldUpdateFolderRemoval
+    # Do not run TRIM on solid-state drives at the next logon.
+    [switch]$SkipTrim
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Continue'
+# Keep stray warnings and the built-in progress overlay off the screen.
+$WarningPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
 
-$script:Version = '5.0'
+# Inside a function $PSBoundParameters holds that function's own values, so keep the script's here.
+$script:BoundParameters = @{}
+foreach ($boundKey in @($PSBoundParameters.Keys)) { $script:BoundParameters[$boundKey] = $PSBoundParameters[$boundKey] }
+
+$script:Version = '6.0'
 $script:Copyright = 'Copyright (c) 2026 Harold Neel'
 $programDataRoot = $env:ProgramData
 if ([string]::IsNullOrWhiteSpace($programDataRoot)) {
@@ -180,15 +273,18 @@ if ([string]::IsNullOrWhiteSpace($programDataRoot)) {
 $script:RepairRoot = Join-Path $programDataRoot 'PetesRepair'
 $script:LogDirectory = Join-Path $script:RepairRoot 'Logs'
 $script:ReportDirectory = Join-Path $script:RepairRoot 'Reports'
-$script:HelperPath = Join-Path $script:RepairRoot 'Start-WindowsUpdateScan.ps1'
+$script:TaskDirectory = Join-Path $script:RepairRoot 'Tasks'
+$script:HelperPath = Join-Path $script:TaskDirectory 'Start-WindowsUpdateScan.ps1'
+$script:LogonHelperPath = Join-Path $script:TaskDirectory 'Complete-Repair.ps1'
 $script:LogFile = $null
-$script:TranscriptFile = $null
-$script:TranscriptStarted = $false
+$script:ReportHtmlCopy = $null
+$script:ReportLogCopy = $null
 $script:StepResults = New-Object System.Collections.Generic.List[object]
 $script:ErrorRecords = New-Object System.Collections.Generic.List[object]
 $script:RunStarted = Get-Date
 $script:StepStarted = Get-Date
 $script:SelectedMode = ''
+$script:SelectedCategories = @()
 $script:SystemDrive = $env:SystemDrive
 $script:FreeBytesBefore = $null
 $script:FreeBytesAfter = $null
@@ -199,16 +295,20 @@ $script:RepairCmdlet = $null
 $script:ReportWritten = $false
 $script:DesktopHtml = $null
 $script:DesktopLog = $null
-$script:MenuDriven = $false
-$script:ThemeSaved = $false
-$script:OriginalForegroundColor = $null
-$script:OriginalBackgroundColor = $null
-$script:OriginalWindowTitle = $null
+$script:RestorePointCreated = $false
+$script:TextColor = 'Cyan'
+$script:SavedColors = $null
+$script:ProgressWidth = 0
+$script:ProgressPercent = -1
+$script:ProgressFrame = 0
+$script:NativeReady = $false
+$script:DiskCleanupTimeoutMinutes = 10
 
 # Measured cleanup totals used by the log and the HTML report.
 $script:Stats = @{
     DiskCleanupBytes   = [int64]0
     DirectDeleteBytes  = [int64]0
+    RestorePointBytes  = [int64]0
     ProfileBytes       = @{}
     ProfilesCleaned    = New-Object System.Collections.Generic.List[string]
     BrowsersFound      = New-Object System.Collections.Generic.List[string]
@@ -224,59 +324,201 @@ $script:Stats = @{
     WindowsVersion     = ''
 }
 
-# Resolved run settings. Switches and the menu both write here.
+# Resolved run settings. Switches and the Custom menu both write here.
 $script:Settings = @{
+    InstallUpdates               = $false
+    IncludeDriverUpdates         = $false
+    ResetBase                    = $false
+    ClearSignInData              = $false
     LogDirectory                 = $script:LogDirectory
     ReportDirectory              = $script:ReportDirectory
     DesktopDirectory             = ''
     ResultsFileName              = 'results.html'
+    TextColor                    = 'Cyan'
     StartupPauseSeconds          = 5
     RebootDelaySeconds           = 15
     SkipReboot                   = $false
     SkipChkdsk                   = $false
     ChkdskFixOnly                = $false
+    ChkdskFullScan               = $false
     KeepScript                   = $false
     SkipRestorePoint             = $false
+    SkipRestorePointCleanup      = $false
     SkipDiskCleanup              = $false
     SkipSpooler                  = $false
     SkipUpdateReset              = $false
+    SkipOldUpdateFolderRemoval   = $false
     SkipDism                     = $false
     SkipSfc                      = $false
     SkipProfileCleanup           = $false
     SkipBrowserCache             = $false
+    SkipComponentCleanup         = $false
+    SkipWmi                      = $false
+    SkipSearchRebuild            = $false
+    SkipPolicyRefresh            = $false
+    SkipNetworkReset             = $false
     SkipWindowsUpdate            = $false
     SkipUpdateScanTask           = $false
     SkipOpenReportOnLogon        = $false
-    SkipOldUpdateFolderRemoval   = $false
-    ResetBase                    = $false
-    ClearSignInData              = $false
-    IncludeDriverUpdates         = $false
+    SkipTrim                     = $false
 }
 
-# Write one line to the console and to the run log.
+# The individual jobs this run performs. Each mode turns on a fixed set.
+$script:Plan = @{
+    RestorePointCleanup = $false
+    DiskCleanup         = $false
+    Spooler             = $false
+    UpdateReset         = $false
+    OldUpdateFolders    = $false
+    UpdateScanTask      = $false
+    Dism                = $false
+    Sfc                 = $false
+    ProfileCleanup      = $false
+    BrowserCache        = $false
+    SignInData          = $false
+    ComponentCleanup    = $false
+    StoreApps           = $false
+    SearchRebuild       = $false
+    Wmi                 = $false
+    PolicyRefresh       = $false
+    NetworkReset        = $false
+    Updates             = $false
+    DiskCheck           = $false
+    FiveStageCheck      = $false
+}
+
+# Categories offered in Custom mode.
+$script:CategoryList = @(
+    [pscustomobject]@{ Id = 'Space';         Label = 'Free up space';                          Jobs = @('RestorePointCleanup', 'DiskCleanup', 'ProfileCleanup', 'OldUpdateFolders') }
+    [pscustomobject]@{ Id = 'WindowsRepair'; Label = 'Run Windows repairs';                    Jobs = @('Dism', 'Sfc', 'Wmi') }
+    [pscustomobject]@{ Id = 'UpdateRepair';  Label = 'Run Windows Update repairs';             Jobs = @('UpdateReset', 'OldUpdateFolders', 'UpdateScanTask') }
+    [pscustomobject]@{ Id = 'Network';       Label = 'Run network repairs';                    Jobs = @('NetworkReset') }
+    [pscustomobject]@{ Id = 'Services';      Label = 'Run printer, search, and policy repairs'; Jobs = @('Spooler', 'SearchRebuild', 'PolicyRefresh') }
+    [pscustomobject]@{ Id = 'BrowserCache';  Label = 'Clear browser caches';                   Jobs = @('BrowserCache') }
+    [pscustomobject]@{ Id = 'BrowserSignIn'; Label = 'Clear browser sign-ins';                 Jobs = @('SignInData') }
+    [pscustomobject]@{ Id = 'StoreApps';     Label = 'Redeploy Store apps';                    Jobs = @('StoreApps') }
+    [pscustomobject]@{ Id = 'Updates';       Label = 'Install Windows updates';                Jobs = @('Updates') }
+    [pscustomobject]@{ Id = 'DiskCheck';     Label = 'Check the disk';                         Jobs = @('DiskCheck') }
+)
+
+# ---------------------------------------------------------------- screen
+
+# Switch the console to a black background and high-visibility blue text.
+function Set-RepairColors {
+    $match = @([Enum]::GetNames([ConsoleColor]) | Where-Object { $_ -eq [string]$script:Settings.TextColor -and $_ -ne 'Black' })
+    if ($match.Count -eq 1) { $script:TextColor = $match[0] }
+    try {
+        $raw = $Host.UI.RawUI
+        $script:SavedColors = @{ Foreground = $raw.ForegroundColor; Background = $raw.BackgroundColor }
+        $raw.BackgroundColor = 'Black'
+        $raw.ForegroundColor = $script:TextColor
+        try {
+            $script:SavedColors.Title = $raw.WindowTitle
+            $raw.WindowTitle = "Pete's Repair"
+        }
+        catch { }
+        Clear-Host
+    }
+    catch {
+        $script:SavedColors = $null
+    }
+}
+
+# Put the console colors back when the script was started from an open window.
+function Restore-RepairColors {
+    if ($null -eq $script:SavedColors) { return }
+    try {
+        $Host.UI.RawUI.ForegroundColor = $script:SavedColors.Foreground
+        $Host.UI.RawUI.BackgroundColor = $script:SavedColors.Background
+        if ($script:SavedColors.ContainsKey('Title') -and $script:SavedColors.Title) { $Host.UI.RawUI.WindowTitle = $script:SavedColors.Title }
+    }
+    catch { }
+}
+
+# Write one line to the screen in the repair colors.
+function Write-Screen {
+    param(
+        [AllowEmptyString()][string]$Text = '',
+        [switch]$NoNewline
+    )
+    if ($script:ProgressWidth -gt 0) { Complete-ProgressBar }
+    Write-Host $Text -ForegroundColor $script:TextColor -BackgroundColor Black -NoNewline:$NoNewline
+}
+
+# Ask for input in the repair colors.
+function Read-Screen {
+    param([string]$Prompt)
+    Write-Screen -Text ("{0}: " -f $Prompt) -NoNewline
+    $answer = $Host.UI.ReadLine()
+    if ($null -eq $answer) { return '' }
+    return [string]$answer
+}
+
+# Draw or redraw the progress bar on the current line.
+function Write-ProgressLine {
+    param([string]$Text)
+    $width = 100
+    try { $width = [Math]::Max(40, [int]$Host.UI.RawUI.WindowSize.Width - 1) } catch { }
+    if ($Text.Length -gt $width) { $Text = $Text.Substring(0, $width) }
+    $padded = $Text.PadRight([Math]::Min($width, [Math]::Max($Text.Length, $script:ProgressWidth)))
+    Write-Host ("`r" + $padded) -ForegroundColor $script:TextColor -BackgroundColor Black -NoNewline
+    $script:ProgressWidth = $padded.Length
+}
+
+# Show a percentage bar. The value never moves backward within one bar.
+function Show-ProgressBar {
+    param(
+        [double]$Percent,
+        [string]$Label = ''
+    )
+    $value = [int][Math]::Floor([Math]::Max(0, [Math]::Min(100, $Percent)))
+    if ($value -lt $script:ProgressPercent) { $value = $script:ProgressPercent }
+    $script:ProgressPercent = $value
+    $filled = [int][Math]::Floor($value * 30 / 100)
+    $bar = ('#' * $filled) + ('-' * (30 - $filled))
+    Write-ProgressLine -Text (("    [{0}] {1,3}%  {2}" -f $bar, $value, $Label).TrimEnd())
+}
+
+# Show a moving bar for work that reports no percentage.
+function Show-BusyBar {
+    param(
+        [string]$Label,
+        [TimeSpan]$Elapsed
+    )
+    $script:ProgressFrame = ($script:ProgressFrame + 1) % 50
+    $position = $script:ProgressFrame
+    if ($position -gt 25) { $position = 50 - $position }
+    $bar = ('-' * $position) + '#####' + ('-' * (25 - $position))
+    Write-ProgressLine -Text ('    [{0}] {1}  {2:mm\:ss}' -f $bar, $Label, $Elapsed)
+}
+
+# Finish the current progress bar and move to the next line.
+function Complete-ProgressBar {
+    if ($script:ProgressWidth -gt 0) { Write-Host '' }
+    $script:ProgressWidth = 0
+    $script:ProgressPercent = -1
+}
+
+# ---------------------------------------------------------------- logging
+
+# Write one line to the run log. Log lines stay off the screen.
 function Write-RepairLog {
     param(
-        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
         [string]$Message,
 
         [ValidateSet('INFO', 'WARN', 'ERROR', 'STEP')]
         [string]$Level = 'INFO'
     )
 
+    if ([string]::IsNullOrWhiteSpace($Message)) { return }
     if ($Level -eq 'STEP') {
         $script:StepStarted = Get-Date
     }
 
     $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
     if ($script:LogFile) {
-        Add-Content -LiteralPath $script:LogFile -Value $line -Encoding ASCII
-    }
-
-    switch ($Level) {
-        'ERROR' { Write-Host $line -ForegroundColor Red }
-        'WARN'  { Write-Host $line -ForegroundColor Yellow }
-        'STEP'  { Write-Host $line -ForegroundColor Cyan }
-        default { Write-Host $line -ForegroundColor Cyan }
+        try { [IO.File]::AppendAllText($script:LogFile, $line + [Environment]::NewLine) } catch { }
     }
 }
 
@@ -312,6 +554,7 @@ function Add-StepResult {
     )
 
     $duration = (Get-Date) - $script:StepStarted
+    $script:StepStarted = Get-Date
     $script:StepResults.Add([pscustomobject]@{
         Name     = $Name
         Status   = $Status
@@ -320,9 +563,55 @@ function Add-StepResult {
     }) | Out-Null
 
     $level = 'INFO'
-    if ($Status -eq 'WARN' -or $Status -eq 'SKIP') { $level = 'WARN' }
+    if ($Status -eq 'WARN') { $level = 'WARN' }
     if ($Status -eq 'FAIL') { $level = 'ERROR' }
     Write-RepairLog -Message ("{0}: {1} - {2} ({3:N1}s)" -f $Name, $Status, $Detail, $duration.TotalSeconds) -Level $level
+}
+
+# Total space freed so far in this run.
+function Get-TotalCleanedBytes {
+    return [int64]$script:Stats.DiskCleanupBytes + [int64]$script:Stats.DirectDeleteBytes + [int64]$script:Stats.RestorePointBytes
+}
+
+# Run one job and tell the user what is happening and how much space it saved.
+function Invoke-RepairStage {
+    param(
+        [string]$Job,
+        [string]$Title,
+        [scriptblock]$Action,
+        [switch]$ShowSpace
+    )
+
+    if (-not $script:Plan[$Job]) { return }
+
+    Write-Screen ("Running {0}..." -f $Title)
+    Write-RepairLog -Message ("Running {0}" -f $Title) -Level 'STEP'
+    $before = Get-TotalCleanedBytes
+    $firstResult = $script:StepResults.Count
+
+    # Silence stray console errors. They are copied to the log below.
+    $ErrorActionPreference = 'SilentlyContinue'
+    try {
+        & $Action | Out-Null
+    }
+    catch {
+        Write-RepairError -Context $Title -ErrorRecord $_
+        Add-StepResult -Name $Title -Status 'FAIL' -Detail $_.Exception.Message
+    }
+    finally {
+        $ErrorActionPreference = 'Continue'
+        Complete-ProgressBar
+    }
+
+    if ($ShowSpace) {
+        Write-Screen ("    Space saved: {0}" -f (Format-ByteSize ((Get-TotalCleanedBytes) - $before)))
+    }
+    for ($i = $firstResult; $i -lt $script:StepResults.Count; $i++) {
+        if ($script:StepResults[$i].Status -eq 'FAIL') {
+            Write-Screen '    This step did not finish. Details are in the report.'
+            break
+        }
+    }
 }
 
 # Return true when this process already has administrator rights.
@@ -338,46 +627,59 @@ function Show-RepairHelp {
 Pete's Repair $($script:Version)
 $($script:Copyright)
 
-Run with no mode switch to use the blue-on-black menu.
-Pass a mode switch to skip the menu.
+Run with no mode switch to use the blue-on-black menu. Custom lets you pick categories.
+Every other mode starts right away. Pass a mode switch to skip the menu.
 
-  -Help                         Show this help and exit. -? also shows help.
-  -Repair                       Run Repair mode and skip the menu.
-  -Full                         Run Full mode and skip the menu.
-  -Toolkit                      Run Toolkit mode and skip the menu.
-  -ResetBase                    Run DISM /ResetBase. Installed updates can no longer be uninstalled.
-  -ClearSignInData              Remove browser cookies and saved sessions outside Toolkit.
-  -IncludeDriverUpdates         Download and install driver updates too.
-  -LogDirectory <path>          Folder for the run log and transcript.
-  -ReportDirectory <path>       Folder for the timestamped HTML report and log copy.
-  -DesktopDirectory <path>      Folder for results.html and the desktop log copy.
-  -ResultsFileName <name>       Desktop report file name. Default: results.html
-  -StartupPauseSeconds <n>      Banner pause in seconds. Default: 5. Use 0 to skip.
-  -RebootDelaySeconds <n>       Restart delay in seconds. Default: 15.
-  -SkipReboot                   Do not restart when the run finishes.
-  -SkipChkdsk                   Do not schedule a disk check.
-  -ChkdskFixOnly                Schedule chkdsk /f without the /r surface scan.
-  -KeepScript                   Leave this script on disk after the run.
-  -SkipRestorePoint             Do not create a restore point.
-  -SkipDiskCleanup              Skip Disk Cleanup.
-  -SkipSpooler                  Skip print spooler cleanup.
-  -SkipUpdateReset              Skip the Windows Update cache reset.
-  -SkipDism                     Skip DISM CheckHealth and RestoreHealth.
-  -SkipSfc                      Skip sfc /scannow.
-  -SkipProfileCleanup           Skip profile cache cleanup.
-  -SkipBrowserCache             Skip browser cache cleanup.
-  -SkipWindowsUpdate            Skip Windows Update search, download, and install.
-  -SkipUpdateScanTask           Do not register the startup Windows Update scan task.
-  -SkipOpenReportOnLogon        Do not open the HTML report at the next logon.
-  -SkipOldUpdateFolderRemoval   Leave renamed update cache folders on disk.
-  -WhatIf                       Show planned actions. Do not change the PC, restart, or delete the script.
+  -Help                          Show this help and exit. -? also shows help.
+  -Custom                        Run Custom mode with the categories in -Categories. Without -Categories, the category picker opens.
+  -Categories <list>             Categories for Custom mode, comma separated: Space, WindowsRepair, UpdateRepair, Network, Services, BrowserCache, BrowserSignIn, StoreApps, Updates, DiskCheck.
+  -Repair                        Run Repair mode: disk cleanup, print spooler, update cache reset, DISM, SFC.
+  -Full                          Run Full mode: Repair plus every profile cache and browser cache.
+  -Toolkit                       Run Toolkit mode: Full plus component store, network, WMI, Search, policy, and sign-in cleanup.
+  -ExtendedFull                  Run Extended Full mode: Toolkit plus Windows updates and the five-stage disk check.
+  -InstallUpdates                Search, download, and install Windows updates in any mode.
+  -IncludeDriverUpdates          Include driver updates when installing Windows updates.
+  -ResetBase                     Run DISM /ResetBase. Installed updates can no longer be uninstalled.
+  -ClearSignInData               Remove browser cookies and saved sessions in any mode.
+  -LogDirectory <text>           Folder for the run log. Default: C:\ProgramData\PetesRepair\Logs
+  -ReportDirectory <text>        Folder for the timestamped report and log copy. Default: C:\ProgramData\PetesRepair\Reports
+  -DesktopDirectory <text>       Folder for results.html and the desktop log. Default: the logged-on user's desktop.
+  -ResultsFileName <text>        Desktop report file name. Default: results.html
+  -TextColor <text>              Console text color on the black background. Default: Cyan, a high-visibility blue.
+  -StartupPauseSeconds <n>       Banner pause in seconds. Default: 5. Use 0 to skip.
+  -RebootDelaySeconds <n>        Restart delay in seconds. Default: 15.
+  -SkipReboot                    Do not restart when the run finishes.
+  -SkipChkdsk                    Do not schedule a disk check.
+  -ChkdskFixOnly                 Force the three-stage disk check (chkdsk /f).
+  -ChkdskFullScan                Force the five-stage disk check (chkdsk /f /r).
+  -KeepScript                    Leave this script on disk after the run.
+  -SkipRestorePoint              Do not create a restore point.
+  -SkipRestorePointCleanup       Do not delete restore points older than the newest one.
+  -SkipDiskCleanup               Skip Disk Cleanup.
+  -SkipSpooler                   Skip print spooler cleanup.
+  -SkipUpdateReset               Skip the Windows Update cache reset.
+  -SkipOldUpdateFolderRemoval    Leave renamed update cache folders on disk.
+  -SkipDism                      Skip DISM CheckHealth and RestoreHealth.
+  -SkipSfc                       Skip sfc /scannow.
+  -SkipProfileCleanup            Skip profile cache cleanup.
+  -SkipBrowserCache              Skip browser cache cleanup.
+  -SkipComponentCleanup          Skip DISM component store cleanup.
+  -SkipWmi                       Skip the WMI check.
+  -SkipSearchRebuild             Skip the Windows Search rebuild.
+  -SkipPolicyRefresh             Skip the Group Policy refresh.
+  -SkipNetworkReset              Skip the network reset.
+  -SkipWindowsUpdate             Skip searching, downloading, and installing Windows updates.
+  -SkipUpdateScanTask            Do not register the startup Windows Update scan task.
+  -SkipOpenReportOnLogon         Do not open the HTML report at the next logon.
+  -SkipTrim                      Do not run TRIM on solid-state drives at the next logon.
+  -WhatIf                        Show planned actions. Do not change the PC, restart, or delete the script.
 
 Examples:
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Full
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Toolkit -KeepScript -SkipReboot
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -ExtendedFull
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Custom -Categories Space,Network -KeepScript
 "@
-    Write-Host $helpText -ForegroundColor Cyan
+    Write-Screen $helpText
 }
 
 # Rebuild the original switches so the elevated copy runs with the same settings.
@@ -389,21 +691,20 @@ function Get-RelaunchArgumentList {
     $parts.Add('-File') | Out-Null
     $parts.Add(('"{0}"' -f $PSCommandPath)) | Out-Null
 
-    foreach ($key in $PSBoundParameters.Keys) {
-        $value = $PSBoundParameters[$key]
+    foreach ($key in $script:BoundParameters.Keys) {
+        $value = $script:BoundParameters[$key]
         if ($value -is [System.Management.Automation.SwitchParameter]) {
             if ($value.IsPresent) {
                 $parts.Add(('-{0}' -f $key)) | Out-Null
             }
         }
         else {
+            $text = (@($value) -join ',')
+            # A trailing backslash would escape the closing quote.
+            if ($text.EndsWith('\')) { $text += '\' }
             $parts.Add(('-{0}' -f $key)) | Out-Null
-            $parts.Add(('"{0}"' -f $value)) | Out-Null
+            $parts.Add(('"{0}"' -f $text)) | Out-Null
         }
-    }
-
-    if ($WhatIfPreference -and -not $PSBoundParameters.ContainsKey('WhatIf')) {
-        $parts.Add('-WhatIf') | Out-Null
     }
 
     return ($parts -join ' ')
@@ -417,13 +718,11 @@ function Request-Elevation {
 
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     try {
-        $process = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList (Get-RelaunchArgumentList) -Wait -PassThru
-        Restore-RepairTheme
+        $process = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList (Get-RelaunchArgumentList) -Wait -PassThru -ErrorAction Stop
         exit $process.ExitCode
     }
     catch {
-        Write-Host 'Windows did not grant administrator rights. The repair did not run.' -ForegroundColor Cyan
-        Restore-RepairTheme
+        Write-Screen 'Windows did not grant administrator rights. The repair did not run.'
         exit 3
     }
 }
@@ -431,29 +730,363 @@ function Request-Elevation {
 # Return true when a switch or value was passed on the command line.
 function Test-Bound {
     param([string]$Name)
-    return $PSBoundParameters.ContainsKey($Name)
+    return $script:BoundParameters.ContainsKey($Name)
 }
 
 # Copy command-line values into the settings table.
 function Import-BoundSettings {
-    if (Test-Bound 'LogDirectory') { $script:Settings.LogDirectory = $LogDirectory }
-    if (Test-Bound 'ReportDirectory') { $script:Settings.ReportDirectory = $ReportDirectory }
-    if (Test-Bound 'DesktopDirectory') { $script:Settings.DesktopDirectory = $DesktopDirectory }
-    if (Test-Bound 'ResultsFileName') { $script:Settings.ResultsFileName = $ResultsFileName }
-    if (Test-Bound 'StartupPauseSeconds') { $script:Settings.StartupPauseSeconds = $StartupPauseSeconds }
-    if (Test-Bound 'RebootDelaySeconds') { $script:Settings.RebootDelaySeconds = $RebootDelaySeconds }
-
     foreach ($name in @(
-        'SkipReboot', 'SkipChkdsk', 'ChkdskFixOnly', 'KeepScript', 'SkipRestorePoint',
-        'SkipDiskCleanup', 'SkipSpooler', 'SkipUpdateReset', 'SkipDism', 'SkipSfc',
-        'SkipProfileCleanup', 'SkipBrowserCache', 'SkipWindowsUpdate', 'SkipUpdateScanTask',
-        'SkipOpenReportOnLogon', 'SkipOldUpdateFolderRemoval', 'ResetBase', 'ClearSignInData',
-        'IncludeDriverUpdates'
+        'InstallUpdates', 'IncludeDriverUpdates', 'ResetBase', 'ClearSignInData',
+        'LogDirectory', 'ReportDirectory', 'DesktopDirectory', 'ResultsFileName',
+        'TextColor', 'StartupPauseSeconds', 'RebootDelaySeconds', 'SkipReboot',
+        'SkipChkdsk', 'ChkdskFixOnly', 'ChkdskFullScan', 'KeepScript',
+        'SkipRestorePoint', 'SkipRestorePointCleanup', 'SkipDiskCleanup', 'SkipSpooler',
+        'SkipUpdateReset', 'SkipOldUpdateFolderRemoval', 'SkipDism', 'SkipSfc',
+        'SkipProfileCleanup', 'SkipBrowserCache', 'SkipComponentCleanup', 'SkipWmi',
+        'SkipSearchRebuild', 'SkipPolicyRefresh', 'SkipNetworkReset', 'SkipWindowsUpdate',
+        'SkipUpdateScanTask', 'SkipOpenReportOnLogon', 'SkipTrim'
     )) {
         if (Test-Bound $name) {
-            $script:Settings[$name] = [bool](Get-Variable -Name $name -ValueOnly)
+            $value = $script:BoundParameters[$name]
+            if ($value -is [System.Management.Automation.SwitchParameter]) { $value = $value.IsPresent }
+            $script:Settings[$name] = $value
         }
     }
+    foreach ($name in @('LogDirectory', 'ReportDirectory', 'DesktopDirectory')) {
+        if (-not [string]::IsNullOrWhiteSpace($script:Settings[$name])) {
+            $script:Settings[$name] = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($script:Settings[$name])
+        }
+    }
+}
+
+# ---------------------------------------------------------------- helpers in C#
+
+# Compiled helpers: hidden process output, restore point removal, and Windows Update callbacks.
+function Initialize-NativeHelpers {
+    if ('PetesRepair.HiddenProcess' -as [type]) { $script:NativeReady = $true; return }
+    $source = @'
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace PetesRepair
+{
+    // Runs a console program with no window and hands back its output as it arrives.
+    public class HiddenProcess
+    {
+        private Process process;
+        private ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
+        private Thread outThread;
+        private Thread errThread;
+
+        public void Start(string fileName, string arguments, string input, bool unicode)
+        {
+            ProcessStartInfo info = new ProcessStartInfo(fileName, arguments);
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.WindowStyle = ProcessWindowStyle.Hidden;
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            info.RedirectStandardInput = true;
+            process = Process.Start(info);
+
+            Encoding encoding = unicode ? Encoding.Unicode : ConsoleEncoding();
+            Stream o = process.StandardOutput.BaseStream;
+            Stream e = process.StandardError.BaseStream;
+            outThread = new Thread(delegate() { Pump(o, encoding); });
+            errThread = new Thread(delegate() { Pump(e, encoding); });
+            outThread.IsBackground = true;
+            errThread.IsBackground = true;
+            outThread.Start();
+            errThread.Start();
+
+            try
+            {
+                if (!String.IsNullOrEmpty(input))
+                {
+                    process.StandardInput.Write(input);
+                    process.StandardInput.Flush();
+                }
+                process.StandardInput.Close();
+            }
+            catch (IOException) { }
+        }
+
+        private static Encoding ConsoleEncoding()
+        {
+            try { return Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage); }
+            catch (Exception) { return Encoding.Default; }
+        }
+
+        // Split on both carriage return and line feed so progress updates arrive live.
+        private void Pump(Stream stream, Encoding encoding)
+        {
+            StringBuilder current = new StringBuilder();
+            char[] buffer = new char[512];
+            try
+            {
+                StreamReader reader = new StreamReader(stream, encoding, false, 1024);
+                int count;
+                while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        char c = buffer[i];
+                        if (c == '\0') continue;
+                        if (c == '\r' || c == '\n')
+                        {
+                            if (current.Length > 0) { lines.Enqueue(current.ToString()); current.Length = 0; }
+                        }
+                        else current.Append(c);
+                    }
+                    // Progress text is sometimes left without a line ending.
+                    string pending = current.ToString();
+                    if (pending.IndexOf('%') >= 0) lines.Enqueue("\u0001" + pending);
+                }
+            }
+            catch (Exception) { }
+            if (current.Length > 0) lines.Enqueue(current.ToString());
+        }
+
+        public string Next()
+        {
+            string line;
+            return lines.TryDequeue(out line) ? line : null;
+        }
+
+        private DateTime exited = DateTime.MinValue;
+
+        public bool Finished
+        {
+            get
+            {
+                if (!process.HasExited || !lines.IsEmpty) return false;
+                if (!outThread.IsAlive && !errThread.IsAlive) return lines.IsEmpty;
+                // A child process can hold the output open. Stop waiting after a short grace period.
+                if (exited == DateTime.MinValue) exited = DateTime.Now;
+                return (DateTime.Now - exited).TotalSeconds > 5;
+            }
+        }
+
+        public int ExitCode
+        {
+            get { process.WaitForExit(); return process.ExitCode; }
+        }
+    }
+
+    // Deletes temp and cache files. Anything in use is skipped silently.
+    public static class TempCleaner
+    {
+        public static long Delete(FileSystemInfo item)
+        {
+            try
+            {
+                FileAttributes attributes = item.Attributes;
+                if ((attributes & FileAttributes.ReparsePoint) != 0) return 0;
+                FileInfo file = item as FileInfo;
+                if (file != null)
+                {
+                    long size = file.Length;
+                    if ((attributes & FileAttributes.ReadOnly) != 0) file.Attributes = FileAttributes.Normal;
+                    file.Delete();
+                    return size;
+                }
+                DirectoryInfo folder = (DirectoryInfo)item;
+                long freed = 0;
+                foreach (FileSystemInfo child in folder.GetFileSystemInfos()) freed += Delete(child);
+                try
+                {
+                    if ((attributes & FileAttributes.ReadOnly) != 0) folder.Attributes = FileAttributes.Directory;
+                    folder.Delete();
+                }
+                catch (Exception) { }
+                return freed;
+            }
+            catch (Exception) { return 0; }
+        }
+    }
+
+    public static class Restore
+    {
+        [DllImport("SrClient.dll")]
+        public static extern int SRRemoveRestorePoint(int index);
+    }
+
+    // Windows Update needs callback objects before it starts a background job.
+    // These do nothing, because the script polls the job for progress.
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("88AEE058-D4B0-4725-A2F1-814A67AE964C")]
+    public interface ISearchDone { void Invoke(IntPtr job, IntPtr args); }
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("77254866-9F5B-4C8E-B9E2-C77A8530D64B")]
+    public interface IDownloadDone { void Invoke(IntPtr job, IntPtr args); }
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("8C3F1CDD-6173-4591-AEBD-A56A53CA77C1")]
+    public interface IDownloadProgress { void Invoke(IntPtr job, IntPtr args); }
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("45F4F6F3-D602-4F98-9A8A-3EFA152AD2D3")]
+    public interface IInstallDone { void Invoke(IntPtr job, IntPtr args); }
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("E01402D5-F8DA-43BA-A012-38894BD048F1")]
+    public interface IInstallProgress { void Invoke(IntPtr job, IntPtr args); }
+
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public class SearchDone : ISearchDone { public void Invoke(IntPtr job, IntPtr args) { } }
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public class DownloadDone : IDownloadDone { public void Invoke(IntPtr job, IntPtr args) { } }
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public class DownloadProgress : IDownloadProgress { public void Invoke(IntPtr job, IntPtr args) { } }
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public class InstallDone : IInstallDone { public void Invoke(IntPtr job, IntPtr args) { } }
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    public class InstallProgress : IInstallProgress { public void Invoke(IntPtr job, IntPtr args) { } }
+
+    public static class Updates
+    {
+        private static object Call(object target, string name, params object[] args)
+        {
+            try { return target.GetType().InvokeMember(name, BindingFlags.InvokeMethod, null, target, args); }
+            catch (TargetInvocationException ex) { throw ex.InnerException ?? ex; }
+        }
+
+        private static object Get(object target, string name)
+        {
+            try { return target.GetType().InvokeMember(name, BindingFlags.GetProperty, null, target, null); }
+            catch (TargetInvocationException ex) { throw ex.InnerException ?? ex; }
+        }
+
+        public static object BeginSearch(object searcher, string criteria)
+        {
+            return Call(searcher, "BeginSearch", criteria, new SearchDone(), "Search");
+        }
+
+        public static object Begin(object target, string kind)
+        {
+            if (kind == "Download") return Call(target, "BeginDownload", new DownloadProgress(), new DownloadDone(), kind);
+            return Call(target, "BeginInstall", new InstallProgress(), new InstallDone(), kind);
+        }
+
+        public static object End(object target, string kind, object job)
+        {
+            return Call(target, "End" + kind, job);
+        }
+
+        public static bool IsCompleted(object job) { return Convert.ToBoolean(Get(job, "IsCompleted")); }
+
+        public static int Percent(object job)
+        {
+            try { return Convert.ToInt32(Get(Call(job, "GetProgress"), "PercentComplete")); }
+            catch (Exception) { return 0; }
+        }
+
+        public static int Index(object job)
+        {
+            try { return Convert.ToInt32(Get(Call(job, "GetProgress"), "CurrentUpdateIndex")); }
+            catch (Exception) { return 0; }
+        }
+    }
+}
+'@
+    try {
+        Add-Type -TypeDefinition $source -ErrorAction Stop
+        $script:NativeReady = $true
+    }
+    catch {
+        Write-RepairError -Context 'Compile helper code' -ErrorRecord $_
+    }
+}
+
+# Quote one command-line argument when it contains spaces.
+function ConvertTo-ArgumentString {
+    param([string[]]$ArgumentList)
+    $quoted = foreach ($argument in $ArgumentList) {
+        if ($argument -match '[\s"]') { '"' + ($argument -replace '"', '\"') + '"' } else { $argument }
+    }
+    return (@($quoted) -join ' ')
+}
+
+# Run a Windows program with no window, log its output, and optionally show live progress.
+function Invoke-HiddenCommand {
+    param(
+        [string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [string]$InputText = '',
+        [switch]$Unicode,
+        [switch]$ShowProgress,
+        [string]$ProgressLabel = ''
+    )
+
+    Write-RepairLog -Message ("Command: {0} {1}" -f $FilePath, ($ArgumentList -join ' '))
+    $lines = New-Object System.Collections.Generic.List[string]
+    $code = 1
+    $started = Get-Date
+    if ($ShowProgress) { Show-BusyBar -Label $ProgressLabel -Elapsed ([TimeSpan]::Zero) }
+
+    try {
+        if ($script:NativeReady) {
+            $runner = New-Object PetesRepair.HiddenProcess
+            $runner.Start($FilePath, (ConvertTo-ArgumentString -ArgumentList $ArgumentList), $InputText, [bool]$Unicode)
+            $lastDraw = [DateTime]::MinValue
+            $percent = -1.0
+            while ($true) {
+                $done = $runner.Finished
+                while ($null -ne ($line = $runner.Next())) {
+                    $partial = ($line.Length -gt 0 -and $line[0] -eq [char]1)
+                    if ($partial) { $line = $line.Substring(1) }
+                    $isProgress = $false
+                    if ($ShowProgress -and $line -match '(\d{1,3}(?:[.,]\d+)?)\s*%') {
+                        $isProgress = $true
+                        $percent = [double]::Parse($Matches[1].Replace(',', '.'), [Globalization.CultureInfo]::InvariantCulture)
+                    }
+                    if (-not $partial -and -not $isProgress -and -not [string]::IsNullOrWhiteSpace($line)) {
+                        $lines.Add($line.Trim()) | Out-Null
+                    }
+                }
+                if ($ShowProgress -and ((Get-Date) - $lastDraw).TotalMilliseconds -ge 200) {
+                    $lastDraw = Get-Date
+                    if ($percent -ge 0) { Show-ProgressBar -Percent $percent -Label $ProgressLabel }
+                    else { Show-BusyBar -Label $ProgressLabel -Elapsed ((Get-Date) - $started) }
+                }
+                if ($done) { break }
+                Start-Sleep -Milliseconds 100
+            }
+            $code = $runner.ExitCode
+        }
+        else {
+            # Fallback when helper code cannot be compiled.
+            $outFile = [IO.Path]::GetTempFileName()
+            $startArgs = @{ FilePath = $FilePath; WindowStyle = 'Hidden'; PassThru = $true; RedirectStandardOutput = $outFile; ErrorAction = 'Stop' }
+            if ($ArgumentList.Count -gt 0) { $startArgs.ArgumentList = (ConvertTo-ArgumentString -ArgumentList $ArgumentList) }
+            $inFile = $null
+            if ($InputText) {
+                $inFile = [IO.Path]::GetTempFileName()
+                [IO.File]::WriteAllText($inFile, $InputText)
+                $startArgs.RedirectStandardInput = $inFile
+            }
+            $process = Start-Process @startArgs
+            $null = $process.Handle
+            $process.WaitForExit()
+            $code = $process.ExitCode
+            $text = [IO.File]::ReadAllText($outFile) -replace "`0", ''
+            foreach ($line in ($text -split "[`r`n]+")) {
+                if (-not [string]::IsNullOrWhiteSpace($line)) { $lines.Add($line.Trim()) | Out-Null }
+            }
+            Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+            if ($inFile) { Remove-Item -LiteralPath $inFile -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    catch {
+        Write-RepairError -Context ("Run {0}" -f $FilePath) -ErrorRecord $_
+        $code = 1
+    }
+
+    if ($ShowProgress) {
+        if ($code -eq 0 -or $code -eq 3010) { Show-ProgressBar -Percent 100 -Label $ProgressLabel }
+        Complete-ProgressBar
+    }
+    foreach ($line in $lines) { Write-RepairLog -Message $line }
+    Write-RepairLog -Message ("Exit code: {0}" -f $code)
+    return [pscustomobject]@{ Code = [int]$code; Text = ($lines -join ' ') }
 }
 
 # Find the desktop of the logged-on user, which can differ from an alternate admin desktop.
@@ -491,78 +1124,23 @@ function Get-LoggedOnDesktop {
     return [Environment]::GetFolderPath('Desktop')
 }
 
-# Create the log folders and start a transcript for this run.
+# Create the log folders and open the run log.
 function Initialize-RepairLogging {
     $script:LogDirectory = $script:Settings.LogDirectory
     $script:ReportDirectory = $script:Settings.ReportDirectory
-    New-Item -ItemType Directory -Path $script:LogDirectory -Force | Out-Null
-    New-Item -ItemType Directory -Path $script:ReportDirectory -Force | Out-Null
+    foreach ($folder in @($script:LogDirectory, $script:ReportDirectory)) {
+        New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -ErrorAction Stop | Out-Null
+    }
 
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $script:LogFile = Join-Path $script:LogDirectory ("PetesRepair-{0}.log" -f $stamp)
-    $script:TranscriptFile = Join-Path $script:LogDirectory ("PetesRepair-{0}-transcript.txt" -f $stamp)
-
-    try {
-        Start-Transcript -LiteralPath $script:TranscriptFile -Force | Out-Null
-        $script:TranscriptStarted = $true
-    }
-    catch {
-        $script:TranscriptStarted = $false
-    }
 
     Write-RepairLog -Message ("Pete's Repair {0} started." -f $script:Version) -Level 'STEP'
     Write-RepairLog -Message $script:Copyright
     Write-RepairLog -Message ("Log file: {0}" -f $script:LogFile)
-    Write-RepairLog -Message ("Transcript: {0}" -f $script:TranscriptFile)
     Write-RepairLog -Message ("PowerShell: {0}" -f $PSVersionTable.PSVersion)
-    Write-RepairLog -Message ("User: {0}" -f [Security.Principal.WindowsIdentity]::GetCurrent().Name)
-    Write-RepairLog -Message ("Command line switches: {0}" -f (($PSBoundParameters.Keys | Sort-Object) -join ', '))
-}
-
-# Switch the console to a black background and high-visibility blue text.
-function Initialize-RepairTheme {
-    if ($script:ThemeSaved) {
-        return
-    }
-
-    try {
-        $raw = $Host.UI.RawUI
-        $script:OriginalForegroundColor = $raw.ForegroundColor
-        $script:OriginalBackgroundColor = $raw.BackgroundColor
-        try { $script:OriginalWindowTitle = $raw.WindowTitle } catch { $script:OriginalWindowTitle = $null }
-        $raw.BackgroundColor = 'Black'
-        $raw.ForegroundColor = 'Cyan'
-        try { $raw.WindowTitle = "Pete's Repair" } catch { }
-        $script:ThemeSaved = $true
-        Clear-Host
-    }
-    catch {
-        $script:ThemeSaved = $false
-    }
-}
-
-# Put the console colors back when this window is reused.
-function Restore-RepairTheme {
-    if (-not $script:ThemeSaved) {
-        return
-    }
-
-    try {
-        $raw = $Host.UI.RawUI
-        if ($null -ne $script:OriginalBackgroundColor) {
-            $raw.BackgroundColor = $script:OriginalBackgroundColor
-        }
-        if ($null -ne $script:OriginalForegroundColor) {
-            $raw.ForegroundColor = $script:OriginalForegroundColor
-        }
-        if (-not [string]::IsNullOrWhiteSpace([string]$script:OriginalWindowTitle)) {
-            try { $raw.WindowTitle = $script:OriginalWindowTitle } catch { }
-        }
-    }
-    catch {
-    }
-
-    $script:ThemeSaved = $false
+    try { Write-RepairLog -Message ("User: {0}" -f [Security.Principal.WindowsIdentity]::GetCurrent().Name) } catch { }
+    Write-RepairLog -Message ("Command line switches: {0}" -f (($script:BoundParameters.Keys | Sort-Object) -join ', '))
 }
 
 # ASCII art of a 1980s PC on the fritz, with PetesRepair.ps1 around it.
@@ -597,21 +1175,21 @@ function Get-RepairAsciiArt {
 
 # Show the Matrix banner and pause so it can be read.
 function Show-RepairBanner {
-    Write-Host ''
-    foreach ($line in (Get-RepairAsciiArt)) {
-        Write-Host $line -ForegroundColor Cyan
-    }
-    Write-Host ''
-    Write-Host ("  PETE'S REPAIR  {0}" -f $script:Version) -ForegroundColor Cyan
-    Write-Host ("  {0}" -f $script:Copyright) -ForegroundColor Cyan
-    Write-Host ''
+    Write-Screen ''
+    foreach ($line in (Get-RepairAsciiArt)) { Write-Screen $line }
+    Write-Screen ''
+    Write-Screen ("  PETE'S REPAIR  {0}" -f $script:Version)
+    Write-Screen ("  {0}" -f $script:Copyright)
+    Write-Screen ''
 
     $seconds = [int]$script:Settings.StartupPauseSeconds
     if ($seconds -gt 0) {
-        Write-Host ("Starting in {0} seconds..." -f $seconds) -ForegroundColor Cyan
+        Write-Screen ("Starting in {0} seconds..." -f $seconds)
         Start-Sleep -Seconds $seconds
     }
 }
+
+# ---------------------------------------------------------------- menu and plan
 
 # Ask a yes/no question. Enter keeps the current value.
 function Read-YesNo {
@@ -620,124 +1198,244 @@ function Read-YesNo {
         [bool]$Current
     )
 
-    $hint = 'Y/N'
     if ($Current) { $hint = 'Y/n' } else { $hint = 'y/N' }
-    $answer = Read-Host ("{0} [{1}]" -f $Prompt, $hint)
-    if ([string]::IsNullOrWhiteSpace($answer)) { return $Current }
-    if ($answer -match '^[Yy]') { return $true }
-    if ($answer -match '^[Nn]') { return $false }
+    $answer = Read-Screen ("{0} [{1}]" -f $Prompt, $hint)
+    if ($answer -match '^\s*[Yy]') { return $true }
+    if ($answer -match '^\s*[Nn]') { return $false }
     return $Current
 }
 
-# Let the menu change settings that were not passed as switches.
+# Let Custom mode change settings that were not passed as switches.
 function Edit-RepairSettings {
-    Write-Host ''
-    Write-Host 'Settings. Press Enter to keep the value in brackets.' -ForegroundColor Cyan
+    Write-Screen ''
+    Write-Screen 'Settings. Press Enter to keep the value in brackets.'
 
-    if (-not (Test-Bound 'LogDirectory')) {
-        $answer = Read-Host ("Log folder [{0}]" -f $script:Settings.LogDirectory)
-        if (-not [string]::IsNullOrWhiteSpace($answer)) { $script:Settings.LogDirectory = $answer }
-    }
-    if (-not (Test-Bound 'ReportDirectory')) {
-        $answer = Read-Host ("Report folder [{0}]" -f $script:Settings.ReportDirectory)
-        if (-not [string]::IsNullOrWhiteSpace($answer)) { $script:Settings.ReportDirectory = $answer }
-    }
-    if (-not (Test-Bound 'DesktopDirectory')) {
-        $currentDesktop = Get-LoggedOnDesktop
-        $answer = Read-Host ("Desktop folder [{0}]" -f $currentDesktop)
-        if (-not [string]::IsNullOrWhiteSpace($answer)) { $script:Settings.DesktopDirectory = $answer }
-    }
-    if (-not (Test-Bound 'StartupPauseSeconds')) {
-        $answer = Read-Host ("Startup pause seconds [{0}]" -f $script:Settings.StartupPauseSeconds)
-        $parsed = 0
-        if ([int]::TryParse($answer, [ref]$parsed) -and $parsed -ge 0) { $script:Settings.StartupPauseSeconds = $parsed }
+    $folders = [ordered]@{ LogDirectory = 'Log folder'; ReportDirectory = 'Report folder'; DesktopDirectory = 'Desktop folder' }
+    foreach ($name in $folders.Keys) {
+        if (Test-Bound $name) { continue }
+        $current = $script:Settings[$name]
+        if ($name -eq 'DesktopDirectory') { $current = Get-LoggedOnDesktop }
+        $answer = (Read-Screen ("{0} [{1}]" -f $folders[$name], $current)).Trim().Trim('"')
+        if ($answer) {
+            try { $script:Settings[$name] = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($answer) }
+            catch { Write-Screen 'That folder path is not valid. The current value was kept.' }
+        }
     }
     if (-not (Test-Bound 'RebootDelaySeconds')) {
-        $answer = Read-Host ("Restart delay seconds [{0}]" -f $script:Settings.RebootDelaySeconds)
+        $answer = Read-Screen ("Restart delay seconds [{0}]" -f $script:Settings.RebootDelaySeconds)
         $parsed = 0
         if ([int]::TryParse($answer, [ref]$parsed) -and $parsed -ge 0) { $script:Settings.RebootDelaySeconds = $parsed }
     }
 
-    if (-not (Test-Bound 'SkipWindowsUpdate')) { $script:Settings.SkipWindowsUpdate = -not (Read-YesNo -Prompt 'Download and install Windows updates?' -Current (-not $script:Settings.SkipWindowsUpdate)) }
-    if (-not (Test-Bound 'SkipChkdsk')) { $script:Settings.SkipChkdsk = -not (Read-YesNo -Prompt 'Schedule a disk check?' -Current (-not $script:Settings.SkipChkdsk)) }
-    if (-not $script:Settings.SkipChkdsk -and -not (Test-Bound 'ChkdskFixOnly')) {
-        $surface = Read-YesNo -Prompt 'Include the chkdsk /r surface scan?' -Current (-not $script:Settings.ChkdskFixOnly)
-        $script:Settings.ChkdskFixOnly = -not $surface
+    # These are stored as "skip" values, so the question asks the opposite.
+    $inverted = [ordered]@{
+        SkipReboot            = 'Restart when the run finishes?'
+        KeepScript            = 'Delete this script after a successful report?'
+        SkipRestorePoint      = 'Create a restore point first?'
+        SkipOpenReportOnLogon = 'Open the HTML report at the next logon?'
+        SkipTrim              = 'Run TRIM on solid-state drives at the next logon?'
     }
-    if (-not (Test-Bound 'SkipReboot')) { $script:Settings.SkipReboot = -not (Read-YesNo -Prompt 'Restart when the run finishes?' -Current (-not $script:Settings.SkipReboot)) }
-    if (-not (Test-Bound 'KeepScript')) { $script:Settings.KeepScript = -not (Read-YesNo -Prompt 'Delete this script after a successful report?' -Current (-not $script:Settings.KeepScript)) }
-    if (-not (Test-Bound 'SkipOpenReportOnLogon')) { $script:Settings.SkipOpenReportOnLogon = -not (Read-YesNo -Prompt 'Open the HTML report at the next logon?' -Current (-not $script:Settings.SkipOpenReportOnLogon)) }
-    if (-not (Test-Bound 'ResetBase')) { $script:Settings.ResetBase = Read-YesNo -Prompt 'Run DISM /ResetBase?' -Current $script:Settings.ResetBase }
-    if ($script:SelectedMode -ne 'Toolkit' -and -not (Test-Bound 'ClearSignInData')) {
-        $script:Settings.ClearSignInData = Read-YesNo -Prompt 'Clear browser cookies and saved sessions?' -Current $script:Settings.ClearSignInData
+    foreach ($name in $inverted.Keys) {
+        if (-not (Test-Bound $name)) {
+            $script:Settings[$name] = -not (Read-YesNo -Prompt $inverted[$name] -Current (-not $script:Settings[$name]))
+        }
+    }
+    if (-not (Test-Bound 'IncludeDriverUpdates')) { $script:Settings.IncludeDriverUpdates = Read-YesNo -Prompt 'Include driver updates when installing updates?' -Current $script:Settings.IncludeDriverUpdates }
+    if (-not (Test-Bound 'ResetBase')) { $script:Settings.ResetBase = Read-YesNo -Prompt 'Run DISM /ResetBase (installed updates can no longer be removed)?' -Current $script:Settings.ResetBase }
+}
+
+# Turn category names from the command line into known category IDs.
+function ConvertTo-CategoryIds {
+    param([string[]]$Names)
+    $ids = @()
+    foreach ($name in (($Names -join ',') -split '[,;\s]+')) {
+        if (-not $name) { continue }
+        $match = @($script:CategoryList | Where-Object { $_.Id -eq $name })
+        if ($match.Count -eq 0) {
+            Write-Screen ("Unknown category: {0}" -f $name)
+            Write-Screen ("Categories: {0}" -f (($script:CategoryList | ForEach-Object { $_.Id }) -join ', '))
+            Restore-RepairColors
+            exit 2
+        }
+        $ids += $match[0].Id
+    }
+    return $ids
+}
+
+# Let the user toggle whole categories for Custom mode.
+function Select-RepairCategories {
+    $chosen = @{}
+    $fiveStage = [bool]$script:Settings.ChkdskFullScan
+    $message = ''
+    while ($true) {
+        try { Clear-Host } catch { }
+        Write-Screen ''
+        Write-Screen '  Choose what to run'
+        Write-Screen ''
+        for ($i = 0; $i -lt $script:CategoryList.Count; $i++) {
+            $category = $script:CategoryList[$i]
+            $mark = ' '
+            if ($chosen.ContainsKey($category.Id)) { $mark = 'X' }
+            $label = $category.Label
+            if ($category.Id -eq 'DiskCheck') {
+                if ($fiveStage) { $label += ' (five-stage)' } else { $label += ' (three-stage)' }
+            }
+            Write-Screen ('  [{0}] {1,2}  {2}' -f $mark, ($i + 1), $label)
+        }
+        Write-Screen ''
+        Write-Screen '  Type numbers to turn categories on or off, such as 1 2 5.'
+        Write-Screen '  A = all   F = switch between three-stage and five-stage disk check'
+        Write-Screen '  S = settings   R = run   Q = quit'
+        Write-Screen ''
+        if ($message) { Write-Screen ("  {0}" -f $message); $message = '' }
+
+        $answer = (Read-Screen '  Choice').Trim()
+        foreach ($token in ($answer -split '[,;\s]+')) {
+            if (-not $token) { continue }
+            $number = 0
+            if ([int]::TryParse($token, [ref]$number) -and $number -ge 1 -and $number -le $script:CategoryList.Count) {
+                $id = $script:CategoryList[$number - 1].Id
+                if ($chosen.ContainsKey($id)) { $chosen.Remove($id) } else { $chosen[$id] = $true }
+                continue
+            }
+            switch -Regex ($token) {
+                '^(A|All)$' { foreach ($category in $script:CategoryList) { $chosen[$category.Id] = $true } }
+                '^F$' { $fiveStage = -not $fiveStage; $chosen['DiskCheck'] = $true }
+                '^(S|Settings)$' { Edit-RepairSettings }
+                '^(Q|Quit)$' { Stop-RepairMenu }
+                '^(R|Run)$' {
+                    if ($chosen.Count -eq 0) { $message = 'Pick at least one category first.'; break }
+                    $script:SelectedCategories = @($script:CategoryList | Where-Object { $chosen.ContainsKey($_.Id) } | ForEach-Object { $_.Id })
+                    $script:Settings.ChkdskFullScan = $fiveStage
+                    $script:Settings.ChkdskFixOnly = -not $fiveStage
+                    return
+                }
+                default { $message = "'{0}' is not a choice." -f $token }
+            }
+        }
     }
 }
 
-# Use -Repair, -Full, or -Toolkit when present. Otherwise show the blue-on-black menu.
+# Leave the menu without changing anything.
+function Stop-RepairMenu {
+    Write-Screen 'Cancelled. The script was left in place.'
+    Restore-RepairColors
+    exit 2
+}
+
+# Use a mode switch when present. Otherwise show the menu.
 function Select-RepairMode {
     $chosen = @()
+    if ($Custom -or (Test-Bound 'Categories')) { $chosen += 'Custom' }
     if ($Repair) { $chosen += 'Repair' }
     if ($Full) { $chosen += 'Full' }
     if ($Toolkit) { $chosen += 'Toolkit' }
+    if ($ExtendedFull) { $chosen += 'ExtendedFull' }
 
     if ($chosen.Count -gt 1) {
-        Write-RepairLog -Message 'Use only one mode switch: -Repair, -Full, or -Toolkit.' -Level 'ERROR'
+        Write-Screen 'Use only one mode switch: -Custom, -Repair, -Full, -Toolkit, or -ExtendedFull.'
+        Restore-RepairColors
         exit 2
     }
     if ($chosen.Count -eq 1) {
         $script:SelectedMode = $chosen[0]
-        $script:MenuDriven = $false
+        if ($chosen[0] -eq 'Custom') {
+            if (Test-Bound 'Categories') { $script:SelectedCategories = @(ConvertTo-CategoryIds -Names $Categories) }
+            else { Select-RepairCategories }
+        }
         return
     }
 
-    $script:MenuDriven = $true
-    Write-Host ''
-    Write-Host '  Choose a mode' -ForegroundColor Cyan
-    Write-Host '  1  Repair    ' -NoNewline -ForegroundColor Cyan
-    Write-Host 'Disk cleanup, print spooler, Windows Update, DISM, and SFC' -ForegroundColor Cyan
-    Write-Host '  2  Full      ' -NoNewline -ForegroundColor Cyan
-    Write-Host 'Repair, plus every profile cache and browser cache' -ForegroundColor Cyan
-    Write-Host '  3  Toolkit   ' -NoNewline -ForegroundColor Cyan
-    Write-Host 'Full, plus component store, network, WMI, Store, Search, policy, and sign-in data' -ForegroundColor Cyan
-    Write-Host '  H  Help      ' -NoNewline -ForegroundColor Cyan
-    Write-Host 'Show every switch' -ForegroundColor Cyan
-    Write-Host '  Q  Quit' -ForegroundColor Cyan
-    Write-Host ''
-    Write-Host '  Settings that were not passed as switches can be changed after the mode is chosen.' -ForegroundColor Cyan
-    Write-Host '  The HTML report is scheduled to open at the next logon.' -ForegroundColor Cyan
-    Write-Host ''
-
     while ($true) {
-        $choice = Read-Host 'Choose a mode'
-        switch -Regex ($choice.Trim()) {
-            '^(1|Repair)$'  { $script:SelectedMode = 'Repair'; break }
-            '^(2|Full)$'    { $script:SelectedMode = 'Full'; break }
-            '^(3|Toolkit)$' { $script:SelectedMode = 'Toolkit'; break }
-            '^(H|Help|\?)$' { Show-RepairHelp; continue }
-            '^(Q|Quit)$'    {
-                Write-Host 'Cancelled. The script was left in place.' -ForegroundColor Cyan
-                Restore-RepairTheme
-                exit 2
-            }
-            default { Write-Host 'Enter 1, 2, 3, H, or Q.' -ForegroundColor Yellow; continue }
+        Write-Screen ''
+        Write-Screen '  Choose a mode'
+        Write-Screen ''
+        Write-Screen '  1  Custom         Pick the categories to run'
+        Write-Screen '  2  Repair         Disk cleanup, print spooler, update cache, Windows repairs'
+        Write-Screen '  3  Full           Repair, plus every profile cache and browser cache'
+        Write-Screen '  4  Toolkit        Full, plus network, WMI, Search, policy, and sign-in cleanup'
+        Write-Screen '  5  Extended Full  Toolkit, plus Windows updates and the five-stage disk check'
+        Write-Screen '  H  Help           Show every switch'
+        Write-Screen '  Q  Quit'
+        Write-Screen ''
+        Write-Screen '  Options 2 to 5 start right away. The report opens at the next logon.'
+        Write-Screen ''
+
+        $choice = (Read-Screen '  Choose a mode').Trim()
+        switch -Regex ($choice) {
+            '^(1|Custom)$'         { $script:SelectedMode = 'Custom' }
+            '^(2|Repair)$'         { $script:SelectedMode = 'Repair' }
+            '^(3|Full)$'           { $script:SelectedMode = 'Full' }
+            '^(4|Toolkit)$'        { $script:SelectedMode = 'Toolkit' }
+            '^(5|Extended.*)$'     { $script:SelectedMode = 'ExtendedFull' }
+            '^(H|Help|\?)$'        { Show-RepairHelp }
+            '^(Q|Quit)$'           { Stop-RepairMenu }
+            default                { Write-Screen '  Enter 1 to 5, H, or Q.' }
         }
-        break
+        if ($script:SelectedMode) { break }
     }
 
-    $customize = Read-YesNo -Prompt 'Change log, report, restart, or cleanup settings?' -Current $false
-    if ($customize) {
-        Edit-RepairSettings
+    if ($script:SelectedMode -eq 'Custom') { Select-RepairCategories }
+}
+
+# Work out which jobs run for the chosen mode and switches.
+function Set-RepairPlan {
+    $jobs = @()
+    $mode = $script:SelectedMode
+    if ($mode -eq 'Custom') {
+        foreach ($category in $script:CategoryList) {
+            if ($script:SelectedCategories -contains $category.Id) { $jobs += $category.Jobs }
+        }
     }
+    else {
+        $jobs += @('RestorePointCleanup', 'DiskCleanup', 'Spooler', 'UpdateReset', 'OldUpdateFolders', 'UpdateScanTask', 'Dism', 'Sfc', 'DiskCheck')
+        if ($mode -ne 'Repair') { $jobs += @('ProfileCleanup', 'BrowserCache') }
+        if ($mode -eq 'Toolkit' -or $mode -eq 'ExtendedFull') {
+            $jobs += @('SignInData', 'ComponentCleanup', 'SearchRebuild', 'Wmi', 'PolicyRefresh', 'NetworkReset')
+        }
+        if ($mode -eq 'ExtendedFull') { $jobs += @('Updates', 'FiveStageCheck') }
+    }
+    foreach ($job in $jobs) { $script:Plan[$job] = $true }
+
+    $s = $script:Settings
+    if ($s.InstallUpdates) { $script:Plan.Updates = $true }
+    if ($s.ClearSignInData) { $script:Plan.SignInData = $true }
+    if ($s.ChkdskFullScan) { $script:Plan.FiveStageCheck = $true; $script:Plan.DiskCheck = $true }
+    if ($s.ChkdskFixOnly) { $script:Plan.FiveStageCheck = $false }
+
+    $skips = @{
+        SkipRestorePointCleanup    = 'RestorePointCleanup'
+        SkipDiskCleanup            = 'DiskCleanup'
+        SkipSpooler                = 'Spooler'
+        SkipUpdateReset            = 'UpdateReset'
+        SkipOldUpdateFolderRemoval = 'OldUpdateFolders'
+        SkipUpdateScanTask         = 'UpdateScanTask'
+        SkipDism                   = 'Dism'
+        SkipSfc                    = 'Sfc'
+        SkipProfileCleanup         = 'ProfileCleanup'
+        SkipBrowserCache           = 'BrowserCache'
+        SkipComponentCleanup       = 'ComponentCleanup'
+        SkipWmi                    = 'Wmi'
+        SkipSearchRebuild          = 'SearchRebuild'
+        SkipPolicyRefresh          = 'PolicyRefresh'
+        SkipNetworkReset           = 'NetworkReset'
+        SkipWindowsUpdate          = 'Updates'
+        SkipChkdsk                 = 'DiskCheck'
+    }
+    foreach ($name in $skips.Keys) {
+        if ($s[$name]) { $script:Plan[$skips[$name]] = $false }
+    }
+    if ($s.ResetBase) { $script:Plan.ComponentCleanup = $true }
 }
 
 # Read free space on the system drive.
 function Get-SystemDriveFreeBytes {
-    $driveName = $script:SystemDrive.TrimEnd(':')
-    $drive = Get-PSDrive -Name $driveName -ErrorAction SilentlyContinue
-    if ($null -eq $drive) {
+    try {
+        return [int64](New-Object IO.DriveInfo($script:SystemDrive)).AvailableFreeSpace
+    }
+    catch {
         return $null
     }
-    return [int64]$drive.Free
 }
 
 # Format a byte count for the log and the report.
@@ -874,6 +1572,14 @@ function Invoke-Preflight {
     }
 }
 
+# ---------------------------------------------------------------- restore points
+
+# List restore points, oldest first.
+function Get-RepairRestorePoints {
+    if (-not (Get-Command -Name 'Get-ComputerRestorePoint' -ErrorAction SilentlyContinue)) { return @() }
+    return @(Get-ComputerRestorePoint -ErrorAction Stop | Sort-Object { [int]$_.SequenceNumber })
+}
+
 # Create a restore point before the repair changes the PC.
 function New-RepairRestorePoint {
     if ($script:Settings.SkipRestorePoint) {
@@ -886,13 +1592,130 @@ function New-RepairRestorePoint {
     }
 
     try {
-        Checkpoint-Computer -Description 'Before Pete''s Repair' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
-        Add-StepResult -Name 'Restore point' -Status 'OK' -Detail 'Restore point created.'
+        $before = @(Get-RepairRestorePoints)
+        $newestBefore = -1
+        if ($before.Count -gt 0) { $newestBefore = [int]$before[-1].SequenceNumber }
+
+        Checkpoint-Computer -Description 'Before Pete''s Repair' -RestorePointType 'MODIFY_SETTINGS' -WarningAction SilentlyContinue -ErrorAction Stop
+
+        # Windows skips creation without an error when a point was made in the last 24 hours.
+        $after = @(Get-RepairRestorePoints)
+        if ($after.Count -gt 0 -and [int]$after[-1].SequenceNumber -gt $newestBefore) {
+            $script:RestorePointCreated = $true
+            Add-StepResult -Name 'Restore point' -Status 'OK' -Detail 'Restore point created.'
+        }
+        else {
+            Add-StepResult -Name 'Restore point' -Status 'WARN' -Detail 'Windows did not create a new restore point. One may already exist from the last 24 hours.'
+        }
     }
     catch {
         Write-RepairError -Context 'Restore point' -ErrorRecord $_
         Add-StepResult -Name 'Restore point' -Status 'WARN' -Detail $_.Exception.Message
     }
+}
+
+# Space used by restore points and other shadow copies.
+function Get-ShadowStorageBytes {
+    try {
+        $sum = [int64]0
+        foreach ($storage in @(Get-CimInstance -ClassName Win32_ShadowStorage -ErrorAction Stop)) { $sum += [int64]$storage.UsedSpace }
+        return $sum
+    }
+    catch { return $null }
+}
+
+# Keep only the newest restore point. That is the new one when creation worked.
+function Clear-OldRestorePoints {
+    if (-not $script:RepairCmdlet.ShouldProcess($env:COMPUTERNAME, 'Delete restore points older than the newest one')) {
+        Add-StepResult -Name 'Old restore points' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
+        return
+    }
+    if (-not $script:NativeReady) {
+        Add-StepResult -Name 'Old restore points' -Status 'WARN' -Detail 'Helper code was unavailable, so no restore points were deleted.'
+        return
+    }
+
+    try {
+        $points = @(Get-RepairRestorePoints)
+        if ($points.Count -le 1) {
+            Add-StepResult -Name 'Old restore points' -Status 'OK' -Detail 'There were no older restore points to delete.'
+            return
+        }
+
+        $keep = $points[-1]
+        $usedBefore = Get-ShadowStorageBytes
+        $freeBefore = Get-SystemDriveFreeBytes
+        $removed = 0
+        $failed = 0
+        for ($i = 0; $i -lt $points.Count - 1; $i++) {
+            $point = $points[$i]
+            $result = [PetesRepair.Restore]::SRRemoveRestorePoint([int]$point.SequenceNumber)
+            if ($result -eq 0) {
+                $removed++
+                Write-RepairLog -Message ("Deleted restore point {0}: {1}" -f $point.SequenceNumber, $point.Description)
+            }
+            else {
+                $failed++
+                Write-RepairLog -Message ("Could not delete restore point {0} (code {1})." -f $point.SequenceNumber, $result) -Level 'WARN'
+            }
+        }
+
+        $recovered = [int64]0
+        if ($removed -gt 0) {
+            Start-Sleep -Seconds 3
+            $usedAfter = Get-ShadowStorageBytes
+            $freeAfter = Get-SystemDriveFreeBytes
+            if ($null -ne $usedBefore -and $null -ne $usedAfter -and $usedBefore -gt $usedAfter) { $recovered = $usedBefore - $usedAfter }
+            elseif ($null -ne $freeBefore -and $null -ne $freeAfter -and $freeAfter -gt $freeBefore) { $recovered = $freeAfter - $freeBefore }
+            $script:Stats.RestorePointBytes += $recovered
+        }
+
+        $kept = 'the newest existing restore point'
+        if ($script:RestorePointCreated) { $kept = 'the new restore point' }
+        $detail = 'Deleted {0} older restore points ({1}) and kept {2}.' -f $removed, (Format-ByteSize $recovered), $kept
+        if ($failed -gt 0) { Add-StepResult -Name 'Old restore points' -Status 'WARN' -Detail ("{0} {1} could not be deleted." -f $detail, $failed) }
+        else { Add-StepResult -Name 'Old restore points' -Status 'OK' -Detail $detail }
+    }
+    catch {
+        Write-RepairError -Context 'Old restore points' -ErrorRecord $_
+        Add-StepResult -Name 'Old restore points' -Status 'WARN' -Detail $_.Exception.Message
+    }
+}
+
+# Create a folder for elevated task scripts that only administrators can change.
+function Initialize-TaskDirectory {
+    if (Test-Path -LiteralPath $script:TaskDirectory) {
+        $item = Get-Item -LiteralPath $script:TaskDirectory -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'The task folder is a link and cannot be used.' }
+    }
+    else {
+        New-Item -ItemType Directory -Path $script:TaskDirectory -Force -ErrorAction Stop | Out-Null
+    }
+    $admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetOwner($admins)
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @($admins, $system)) {
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+    }
+    try {
+        Set-Acl -LiteralPath $script:TaskDirectory -AclObject $acl -ErrorAction Stop
+    }
+    catch {
+        $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+        Invoke-HiddenCommand -FilePath $icacls -ArgumentList @($script:TaskDirectory, '/setowner', '*S-1-5-32-544') | Out-Null
+        $result = Invoke-HiddenCommand -FilePath $icacls -ArgumentList @($script:TaskDirectory, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F')
+        if ($result.Code -ne 0) { throw 'Could not secure the task folder.' }
+    }
+}
+
+# Write a fresh task script so it takes the locked-down permissions of its folder.
+function Write-TaskScript {
+    param([string]$Path, [string]$Content)
+    Initialize-TaskDirectory
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
+    Set-Content -LiteralPath $Path -Value $Content -Encoding UTF8 -ErrorAction Stop
 }
 
 # Write the startup scan helper that remains after this script deletes itself.
@@ -925,7 +1748,8 @@ catch {
     }
 }
 '@
-    Set-Content -LiteralPath $script:HelperPath -Value $helper -Encoding ASCII
+    Write-TaskScript -Path $script:HelperPath -Content $helper
+    Remove-Item -LiteralPath (Join-Path $script:RepairRoot 'Start-WindowsUpdateScan.ps1') -Force -ErrorAction SilentlyContinue
 }
 
 # Replace the old wuauclt startup task with a scan that works on current Windows.
@@ -950,7 +1774,7 @@ function Register-UpdateScanTask {
         $trigger = New-ScheduledTaskTrigger -AtStartup
         $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-        Register-ScheduledTask -TaskName $script:UpdateTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+        Register-ScheduledTask -TaskName $script:UpdateTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
         Add-StepResult -Name 'Update scan task' -Status 'OK' -Detail 'Startup scan task registered as SYSTEM.'
     }
     catch {
@@ -990,31 +1814,41 @@ function Set-DiskCleanupFlags {
     return $setCount
 }
 
-# Wait for cleanmgr to exit. Do not kill it.
+# Wait up to 10 minutes for cleanmgr to exit. Do not kill it.
 function Wait-DiskCleanup {
-    $deadline = (Get-Date).AddMinutes(60)
+    $deadline = (Get-Date).AddMinutes($script:DiskCleanupTimeoutMinutes)
     Start-Sleep -Seconds 3
     while ((Get-Date) -lt $deadline) {
         $running = @(Get-Process -Name 'cleanmgr' -ErrorAction SilentlyContinue)
         if ($running.Count -eq 0) {
             return $true
         }
-        Start-Sleep -Seconds 5
+        Start-Sleep -Seconds 3
     }
     return $false
 }
 
-# Run Disk Cleanup and measure recovered space from the free-space change.
+# Run one Disk Cleanup pass and measure recovered space from the free-space change.
 function Invoke-DiskCleanup {
-    param(
-        [string]$Label,
-        [string[]]$Handlers
+    $Label = 'Disk cleanup'
+    $Handlers = @(
+        'Active Setup Temp Folders',
+        'Downloaded Program Files',
+        'Internet Cache Files',
+        'Memory Dump Files',
+        'Old ChkDsk Files',
+        'Previous Installations',
+        'Recycle Bin',
+        'Service Pack Cleanup',
+        'System error memory dump files',
+        'System error minidump files',
+        'Temporary Files',
+        'Temporary Setup Files',
+        'Thumbnail Cache',
+        'Update Cleanup',
+        'Upgrade Discarded Files'
     )
 
-    if ($script:Settings.SkipDiskCleanup) {
-        Add-StepResult -Name $Label -Status 'SKIP' -Detail 'Skipped by setting.'
-        return
-    }
     if (-not $script:RepairCmdlet.ShouldProcess('Disk Cleanup', $Label)) {
         Add-StepResult -Name $Label -Status 'SKIP' -Detail 'Skipped by WhatIf.'
         return
@@ -1030,10 +1864,7 @@ function Invoke-DiskCleanup {
         }
 
         $cleanmgr = Join-Path $env:SystemRoot 'System32\cleanmgr.exe'
-        $process = Start-Process -FilePath $cleanmgr -ArgumentList '/sagerun:1' -PassThru -WindowStyle Hidden
-        if ($null -ne $process) {
-            $process.WaitForExit()
-        }
+        Start-Process -FilePath $cleanmgr -ArgumentList '/sagerun:1' -WindowStyle Hidden -ErrorAction Stop
         $finished = Wait-DiskCleanup
         $freeAfter = Get-SystemDriveFreeBytes
         $recovered = [int64]0
@@ -1046,7 +1877,7 @@ function Invoke-DiskCleanup {
             Add-StepResult -Name $Label -Status 'OK' -Detail ("Disk Cleanup finished for {0} handlers and recovered {1}." -f $setCount, (Format-ByteSize $recovered))
         }
         else {
-            Add-StepResult -Name $Label -Status 'WARN' -Detail 'Disk Cleanup was still running after 60 minutes. The script continued without stopping it.'
+            Add-StepResult -Name $Label -Status 'WARN' -Detail ("Disk Cleanup was still running after {0} minutes. The script continued without stopping it." -f $script:DiskCleanupTimeoutMinutes)
         }
     }
     catch {
@@ -1070,7 +1901,7 @@ function Stop-RepairService {
     }
 
     try {
-        Stop-Service -Name $Name -Force -ErrorAction Stop
+        Stop-Service -Name $Name -Force -WarningAction SilentlyContinue -ErrorAction Stop
         $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
         Write-RepairLog -Message ("Stopped service {0}." -f $Name)
         return $true
@@ -1092,7 +1923,7 @@ function Start-RepairService {
 
     try {
         if ($service.Status -ne 'Running') {
-            Start-Service -Name $Name -ErrorAction Stop
+            Start-Service -Name $Name -WarningAction SilentlyContinue -ErrorAction Stop
             $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
         }
         Write-RepairLog -Message ("Service {0} is running." -f $Name)
@@ -1217,7 +2048,7 @@ function Remove-OldUpdateFolders {
     }
 }
 
-# Stop update services, rename the update caches, start the services, and remove the old folders.
+# Stop update services, rename the update caches, and start the services again.
 function Reset-WindowsUpdateCache {
     if ($script:Settings.SkipUpdateReset) {
         Add-StepResult -Name 'Windows Update reset' -Status 'SKIP' -Detail 'Skipped by setting.'
@@ -1257,47 +2088,30 @@ function Reset-WindowsUpdateCache {
     else {
         Add-StepResult -Name 'Windows Update reset' -Status 'FAIL' -Detail 'One or more update services did not start again.'
     }
-
-    Remove-OldUpdateFolders
 }
 
-# Run a Windows program, log its output, and record the exit code.
+# Run a Windows program and record the exit code as a step result.
 function Invoke-NativeCommand {
     param(
         [string]$FilePath,
         [string[]]$ArgumentList,
         [string]$Name,
-        [int[]]$SuccessCodes = @(0)
+        [int[]]$SuccessCodes = @(0),
+        [string]$InputText = '',
+        [switch]$ShowProgress,
+        [string]$ProgressLabel = ''
     )
 
-    Write-RepairLog -Message ("Starting {0}: {1} {2}" -f $Name, $FilePath, ($ArgumentList -join ' ')) -Level 'STEP'
-    $output = & $FilePath @ArgumentList 2>&1
-    $code = $LASTEXITCODE
-    if ($null -eq $code) { $code = 0 }
-
-    foreach ($line in @($output)) {
-        $text = [string]$line
-        if (-not [string]::IsNullOrWhiteSpace($text)) {
-            Write-RepairLog -Message $text
-        }
-    }
-
-    Write-RepairLog -Message ("{0} exit code: {1}" -f $Name, $code)
-    if ($SuccessCodes -contains $code) {
-        Add-StepResult -Name $Name -Status 'OK' -Detail ("Exit code {0}." -f $code)
-        return $code
-    }
-
-    Add-StepResult -Name $Name -Status 'FAIL' -Detail ("Exit code {0}." -f $code)
-    return $code
+    $script:StepStarted = Get-Date
+    $result = Invoke-HiddenCommand -FilePath $FilePath -ArgumentList $ArgumentList -InputText $InputText -ShowProgress:$ShowProgress -ProgressLabel $ProgressLabel
+    $status = 'FAIL'
+    if ($SuccessCodes -contains $result.Code) { $status = 'OK' }
+    Add-StepResult -Name $Name -Status $status -Detail ("Exit code {0}." -f $result.Code)
+    return $result.Code
 }
 
 # Check the component store, then repair it with DISM RestoreHealth.
 function Invoke-ComponentRepair {
-    if ($script:Settings.SkipDism) {
-        Add-StepResult -Name 'DISM' -Status 'SKIP' -Detail 'Skipped by setting.'
-        return
-    }
     if (-not $script:RepairCmdlet.ShouldProcess('Windows component store', 'Run DISM CheckHealth and RestoreHealth')) {
         Add-StepResult -Name 'DISM' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
         return
@@ -1305,38 +2119,26 @@ function Invoke-ComponentRepair {
 
     $dism = Join-Path $env:SystemRoot 'System32\dism.exe'
     Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/CheckHealth') -Name 'DISM CheckHealth' -SuccessCodes @(0, 3010) | Out-Null
-    $restore = Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/RestoreHealth') -Name 'DISM RestoreHealth' -SuccessCodes @(0, 3010)
+    $restore = Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/RestoreHealth') -Name 'DISM RestoreHealth' -SuccessCodes @(0, 3010) -ShowProgress -ProgressLabel 'Repairing Windows image'
 
     if ($restore -ne 0 -and $restore -ne 3010) {
-        $dismLog = Join-Path $env:SystemRoot 'Logs\DISM\dism.log'
-        $cbsLog = Join-Path $env:SystemRoot 'Logs\CBS\CBS.log'
-        Write-RepairLog -Message ("DISM log: {0}" -f $dismLog) -Level 'WARN'
-        Write-RepairLog -Message ("CBS log: {0}" -f $cbsLog) -Level 'WARN'
+        Write-RepairLog -Message ("DISM log: {0}" -f (Join-Path $env:SystemRoot 'Logs\DISM\dism.log')) -Level 'WARN'
+        Write-RepairLog -Message ("CBS log: {0}" -f (Join-Path $env:SystemRoot 'Logs\CBS\CBS.log')) -Level 'WARN'
     }
 }
 
 # Scan and repair protected system files with SFC.
 function Invoke-SystemFileCheck {
-    if ($script:Settings.SkipSfc) {
-        Add-StepResult -Name 'SFC' -Status 'SKIP' -Detail 'Skipped by setting.'
-        return
-    }
     if (-not $script:RepairCmdlet.ShouldProcess('System files', 'Run sfc /scannow')) {
         Add-StepResult -Name 'SFC' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
         return
     }
 
     $sfc = Join-Path $env:SystemRoot 'System32\sfc.exe'
-    Write-RepairLog -Message 'Starting SFC.' -Level 'STEP'
-    $output = & $sfc /scannow 2>&1
-    $code = $LASTEXITCODE
-    $text = (@($output) | ForEach-Object { [string]$_ }) -join [Environment]::NewLine
-    foreach ($line in @($output)) {
-        $lineText = [string]$line
-        if (-not [string]::IsNullOrWhiteSpace($lineText)) {
-            Write-RepairLog -Message $lineText
-        }
-    }
+    # SFC writes UTF-16 text when its output is captured.
+    $result = Invoke-HiddenCommand -FilePath $sfc -ArgumentList @('/scannow') -Unicode -ShowProgress -ProgressLabel 'Checking system files'
+    $code = $result.Code
+    $text = $result.Text
 
     if ($text -match 'did not find any integrity violations') {
         Add-StepResult -Name 'SFC' -Status 'OK' -Detail 'No integrity violations were found.'
@@ -1392,10 +2194,14 @@ function Get-RepairProfiles {
             continue
         }
 
+        # The three built-in service profiles are reported together.
+        $displayName = $leaf
+        if ($isServiceSid) { $displayName = 'System profile' }
+
         $profiles.Add([pscustomobject]@{
             Sid       = $sid
             Path      = $path
-            Name      = $leaf
+            Name      = $displayName
             IsService = $isServiceSid
         }) | Out-Null
     }
@@ -1403,7 +2209,19 @@ function Get-RepairProfiles {
     return $profiles
 }
 
-# Delete folder contents, measure the bytes first, and skip junctions.
+# Delete a temp or cache item. Items in use are skipped silently and never logged.
+# Returns the number of bytes actually freed.
+function Remove-TempItem {
+    param($Item)
+
+    if ($script:NativeReady) { return [int64][PetesRepair.TempCleaner]::Delete($Item) }
+    $size = Get-PathSizeBytes -Path $Item.FullName
+    Remove-Item -LiteralPath $Item.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $Item.FullName) { return [int64][Math]::Max(0, $size - (Get-PathSizeBytes -Path $Item.FullName)) }
+    return [int64]$size
+}
+
+# Delete the contents of a temp or cache folder. Junctions are skipped.
 function Remove-DirectoryContents {
     param(
         [string]$Path,
@@ -1411,34 +2229,28 @@ function Remove-DirectoryContents {
     )
 
     $removed = 0
-    $failed = 0
     $bytes = [int64]0
     if (-not (Test-Path -LiteralPath $Path)) {
         return [pscustomobject]@{ Removed = 0; Failed = 0; Bytes = [int64]0; Missing = $true }
     }
 
-    foreach ($item in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) {
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            continue
-        }
-        $size = Get-PathSizeBytes -Path $item.FullName
-        try {
-            Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
-            $removed++
-            $bytes += $size
-        }
-        catch {
-            $failed++
-            $script:Stats.LockedItems.Add($item.FullName) | Out-Null
-            Write-RepairLog -Message ("Locked item: {0} ({1})" -f $item.FullName, $_.Exception.Message) -Level 'WARN'
+    try {
+        $root = New-Object IO.DirectoryInfo($Path)
+        if (-not ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            foreach ($item in $root.GetFileSystemInfos()) {
+                $bytes += Remove-TempItem -Item $item
+                $item.Refresh()
+                if (-not $item.Exists) { $removed++ }
+            }
         }
     }
+    catch { }
 
     Add-CleanedBytes -Bytes $bytes -ProfileName $ProfileName
-    return [pscustomobject]@{ Removed = $removed; Failed = $failed; Bytes = $bytes; Missing = $false }
+    return [pscustomobject]@{ Removed = $removed; Failed = 0; Bytes = $bytes; Missing = $false }
 }
 
-# Delete files that match one name pattern and measure their size first.
+# Delete cache files that match one name pattern.
 function Remove-MatchingFiles {
     param(
         [string]$Path,
@@ -1447,28 +2259,20 @@ function Remove-MatchingFiles {
     )
 
     $removed = 0
-    $failed = 0
     $bytes = [int64]0
-    if (-not (Test-Path -LiteralPath $Path)) {
-        return [pscustomobject]@{ Removed = 0; Failed = 0; Bytes = [int64]0 }
-    }
-
-    foreach ($item in @(Get-ChildItem -LiteralPath $Path -Filter $Filter -Force -ErrorAction SilentlyContinue)) {
-        $size = Get-PathSizeBytes -Path $item.FullName
+    if (Test-Path -LiteralPath $Path) {
         try {
-            Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
-            $removed++
-            $bytes += $size
+            foreach ($item in (New-Object IO.DirectoryInfo($Path)).GetFiles($Filter)) {
+                $bytes += Remove-TempItem -Item $item
+                $item.Refresh()
+                if (-not $item.Exists) { $removed++ }
+            }
         }
-        catch {
-            $failed++
-            $script:Stats.LockedItems.Add($item.FullName) | Out-Null
-            Write-RepairLog -Message ("Locked item: {0}" -f $item.FullName) -Level 'WARN'
-        }
+        catch { }
     }
 
     Add-CleanedBytes -Bytes $bytes -ProfileName $ProfileName
-    return [pscustomobject]@{ Removed = $removed; Failed = $failed; Bytes = $bytes }
+    return [pscustomobject]@{ Removed = $removed; Failed = 0; Bytes = $bytes }
 }
 
 # Clear temp, Windows cache, dumps, shader caches, and thumbnail caches for one profile.
@@ -1545,10 +2349,6 @@ function Get-BrowserProfileDirectories {
 # Clear browser cache folders and leave bookmarks, passwords, history, and downloads.
 function Clear-BrowserCaches {
     param($UserProfile)
-
-    if ($script:Settings.SkipBrowserCache) {
-        return [pscustomobject]@{ Removed = 0; Failed = 0; Bytes = [int64]0 }
-    }
 
     $localAppData = Join-Path $UserProfile.Path 'AppData\Local'
     $roaming = Join-Path $UserProfile.Path 'AppData\Roaming'
@@ -1702,177 +2502,221 @@ function Clear-BrowserSignInData {
     return [pscustomobject]@{ Removed = $removed; Failed = $failed; Bytes = $bytes }
 }
 
-# Clear caches for every profile, plus Windows temp and error-report leftovers.
+# Clear one kind of data for every profile: Cache, Browser, or SignIn.
 function Clear-AllProfileCaches {
-    param([switch]$IncludeSignInData)
+    param([ValidateSet('Cache', 'Browser', 'SignIn')][string]$Kind)
 
-    $runProfiles = -not $script:Settings.SkipProfileCleanup
-    $runBrowsers = -not $script:Settings.SkipBrowserCache
-    if (-not $runProfiles -and -not $runBrowsers -and -not $IncludeSignInData) {
-        Add-StepResult -Name 'Profile caches' -Status 'SKIP' -Detail 'Skipped by setting.'
-        return
-    }
-    if (-not $script:RepairCmdlet.ShouldProcess('User profiles', 'Clear profile caches and browser caches')) {
-        Add-StepResult -Name 'Profile caches' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
+    $names = @{ Cache = 'Profile caches'; Browser = 'Browser caches'; SignIn = 'Browser sign-ins' }
+    $name = $names[$Kind]
+    if (-not $script:RepairCmdlet.ShouldProcess('User profiles', ("Clear {0}" -f $name))) {
+        Add-StepResult -Name $name -Status 'SKIP' -Detail 'Skipped by WhatIf.'
         return
     }
 
     $profiles = @(Get-RepairProfiles)
-    Write-RepairLog -Message ("Profiles found: {0}" -f $profiles.Count) -Level 'STEP'
+    Write-RepairLog -Message ("Profiles found: {0}" -f $profiles.Count)
     $removed = 0
     $failed = 0
     $bytes = [int64]0
 
     foreach ($userProfile in $profiles) {
-        Write-RepairLog -Message ("Clearing caches for {0} ({1})" -f $userProfile.Name, $userProfile.Path)
-        $script:Stats.ProfilesCleaned.Add(('{0} - {1}' -f $userProfile.Name, $userProfile.Path)) | Out-Null
-
-        if ($runProfiles) {
-            $cache = Clear-OneProfileCache -UserProfile $userProfile
-            $removed += $cache.Removed
-            $failed += $cache.Failed
-            $bytes += $cache.Bytes
+        if ($Kind -ne 'Cache' -and $userProfile.IsService) { continue }
+        Write-RepairLog -Message ("{0}: clearing {1} ({2})" -f $name, $userProfile.Name, $userProfile.Path)
+        if (-not $script:Stats.ProfilesCleaned.Contains($userProfile.Name)) {
+            $script:Stats.ProfilesCleaned.Add($userProfile.Name) | Out-Null
         }
 
-        if (-not $userProfile.IsService) {
-            if ($runBrowsers) {
-                $browser = Clear-BrowserCaches -UserProfile $userProfile
-                $removed += $browser.Removed
-                $failed += $browser.Failed
-                $bytes += $browser.Bytes
-            }
-
-            if ($IncludeSignInData) {
-                $signIn = Clear-BrowserSignInData -UserProfile $userProfile
-                $removed += $signIn.Removed
-                $failed += $signIn.Failed
-                $bytes += $signIn.Bytes
-            }
+        switch ($Kind) {
+            'Cache'   { $result = Clear-OneProfileCache -UserProfile $userProfile }
+            'Browser' { $result = Clear-BrowserCaches -UserProfile $userProfile }
+            'SignIn'  { $result = Clear-BrowserSignInData -UserProfile $userProfile }
         }
-
-        $profileBytes = [int64]0
-        if ($script:Stats.ProfileBytes.ContainsKey($userProfile.Name)) {
-            $profileBytes = [int64]$script:Stats.ProfileBytes[$userProfile.Name]
-        }
-        Write-RepairLog -Message ("Profile {0} cleaned {1}." -f $userProfile.Name, (Format-ByteSize $profileBytes))
-    }
-
-    $windowsTemp = Remove-DirectoryContents -Path (Join-Path $env:SystemRoot 'Temp')
-    $removed += $windowsTemp.Removed
-    $failed += $windowsTemp.Failed
-    $bytes += $windowsTemp.Bytes
-
-    try {
-        if (Get-Command -Name 'Delete-DeliveryOptimizationCache' -ErrorAction SilentlyContinue) {
-            Delete-DeliveryOptimizationCache -Force -ErrorAction Stop
-            Write-RepairLog -Message 'Delivery Optimization cache cleared.'
-        }
-    }
-    catch {
-        Write-RepairError -Context 'Delivery Optimization cache' -ErrorRecord $_
-        $failed++
-    }
-
-    $werRoots = @(
-        (Join-Path $env:ProgramData 'Microsoft\Windows\WER\ReportArchive'),
-        (Join-Path $env:ProgramData 'Microsoft\Windows\WER\ReportQueue'),
-        (Join-Path $env:ProgramData 'Microsoft\Windows\WER\Temp')
-    )
-    foreach ($wer in $werRoots) {
-        $result = Remove-DirectoryContents -Path $wer
         $removed += $result.Removed
         $failed += $result.Failed
         $bytes += $result.Bytes
+        Write-RepairLog -Message ("{0}: {1} cleaned {2}." -f $name, $userProfile.Name, (Format-ByteSize $result.Bytes))
     }
 
-    $detail = 'Cleared {0} cache items ({1}) across {2} profiles. {3} items were in use or locked.' -f $removed, (Format-ByteSize $bytes), $profiles.Count, $failed
-    if ($IncludeSignInData) {
-        $detail = $detail + ' Browser cookies and saved sessions were included.'
+    if ($Kind -eq 'Cache') {
+        $shared = @(
+            (Join-Path $env:SystemRoot 'Temp'),
+            (Join-Path $env:ProgramData 'Microsoft\Windows\WER\ReportArchive'),
+            (Join-Path $env:ProgramData 'Microsoft\Windows\WER\ReportQueue'),
+            (Join-Path $env:ProgramData 'Microsoft\Windows\WER\Temp')
+        )
+        foreach ($folder in $shared) {
+            $result = Remove-DirectoryContents -Path $folder
+            $removed += $result.Removed
+            $bytes += $result.Bytes
+        }
+
+        try {
+            if (Get-Command -Name 'Delete-DeliveryOptimizationCache' -ErrorAction SilentlyContinue) {
+                $freeBefore = Get-SystemDriveFreeBytes
+                Delete-DeliveryOptimizationCache -Force -WarningAction SilentlyContinue -ErrorAction Stop | Out-Null
+                $freeAfter = Get-SystemDriveFreeBytes
+                if ($null -ne $freeBefore -and $null -ne $freeAfter -and $freeAfter -gt $freeBefore) {
+                    Add-CleanedBytes -Bytes ($freeAfter - $freeBefore)
+                    $bytes += $freeAfter - $freeBefore
+                }
+                Write-RepairLog -Message 'Delivery Optimization cache cleared.'
+            }
+        }
+        catch {
+            Write-RepairLog -Message ("Delivery Optimization cache: {0}" -f $_.Exception.Message) -Level 'WARN'
+        }
     }
+
+    $detail = 'Cleared {0} items ({1}).' -f $removed, (Format-ByteSize $bytes)
     if ($failed -gt 0) {
-        Add-StepResult -Name 'Profile caches' -Status 'WARN' -Detail $detail
+        Add-StepResult -Name $name -Status 'WARN' -Detail ("{0} {1} items were in use or locked." -f $detail, $failed)
     }
     else {
-        Add-StepResult -Name 'Profile caches' -Status 'OK' -Detail $detail
+        Add-StepResult -Name $name -Status 'OK' -Detail $detail
     }
+}
+
+# ---------------------------------------------------------------- Windows Update
+
+# Search for updates while showing activity on screen.
+function Find-WindowsUpdates {
+    param($Searcher, [string]$Criteria)
+
+    $job = $null
+    if ($script:NativeReady) {
+        try { $job = [PetesRepair.Updates]::BeginSearch($Searcher.psobject.BaseObject, $Criteria) }
+        catch { Write-RepairLog -Message ("Background update search unavailable: {0}" -f $_.Exception.Message) -Level 'WARN' }
+    }
+    if ($null -eq $job) { return $Searcher.Search($Criteria) }
+
+    $started = Get-Date
+    while (-not [PetesRepair.Updates]::IsCompleted($job)) {
+        Show-BusyBar -Label 'Searching for updates' -Elapsed ((Get-Date) - $started)
+        Start-Sleep -Milliseconds 250
+    }
+    Complete-ProgressBar
+    return [PetesRepair.Updates]::End($Searcher.psobject.BaseObject, 'Search', $job)
+}
+
+# Download or install a set of updates with a live progress bar.
+# Returns one result object per update, in the same order.
+function Invoke-UpdateJob {
+    param($Worker, [object[]]$UpdateList, [ValidateSet('Download', 'Install')][string]$Kind)
+
+    $label = 'Downloading updates'
+    if ($Kind -eq 'Install') { $label = 'Installing updates' }
+    $total = $UpdateList.Count
+    $results = New-Object System.Collections.Generic.List[object]
+    Show-ProgressBar -Percent 0 -Label $label
+
+    $collection = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($update in $UpdateList) { [void]$collection.Add($update) }
+    $Worker.Updates = $collection
+
+    $job = $null
+    if ($script:NativeReady) {
+        try { $job = [PetesRepair.Updates]::Begin($Worker.psobject.BaseObject, $Kind) }
+        catch { Write-RepairLog -Message ("Live update progress unavailable: {0}" -f $_.Exception.Message) -Level 'WARN' }
+    }
+
+    if ($null -ne $job) {
+        while (-not [PetesRepair.Updates]::IsCompleted($job)) {
+            $index = [Math]::Min($total, [Math]::Max(1, [PetesRepair.Updates]::Index($job) + 1))
+            Show-ProgressBar -Percent ([PetesRepair.Updates]::Percent($job)) -Label ('{0} ({1} of {2})' -f $label, $index, $total)
+            Start-Sleep -Milliseconds 500
+        }
+        $outcome = [PetesRepair.Updates]::End($Worker.psobject.BaseObject, $Kind, $job)
+        Write-RepairLog -Message ("Windows Update {0} result: {1}" -f $Kind, $outcome.ResultCode)
+        for ($i = 0; $i -lt $total; $i++) { $results.Add($outcome.GetUpdateResult($i)) | Out-Null }
+    }
+    else {
+        # Without live progress, handle one update at a time so the bar still advances.
+        for ($i = 0; $i -lt $total; $i++) {
+            Show-ProgressBar -Percent (100.0 * $i / $total) -Label ('{0} ({1} of {2})' -f $label, ($i + 1), $total)
+            $single = New-Object -ComObject Microsoft.Update.UpdateColl
+            [void]$single.Add($UpdateList[$i])
+            $Worker.Updates = $single
+            try {
+                if ($Kind -eq 'Download') { $outcome = $Worker.Download() } else { $outcome = $Worker.Install() }
+                $results.Add($outcome.GetUpdateResult(0)) | Out-Null
+            }
+            catch {
+                Write-RepairError -Context ("{0} {1}" -f $Kind, $UpdateList[$i].Title) -ErrorRecord $_
+                $results.Add([pscustomobject]@{ ResultCode = 4; HResult = $_.Exception.HResult }) | Out-Null
+            }
+        }
+    }
+
+    Show-ProgressBar -Percent 100 -Label $label
+    Complete-ProgressBar
+    return $results.ToArray()
 }
 
 # Search, download, and install Windows updates, and record the titles and counts.
 function Install-WindowsUpdates {
-    if ($script:Settings.SkipWindowsUpdate) {
-        Add-StepResult -Name 'Windows Update' -Status 'SKIP' -Detail 'Skipped by setting.'
-        return
-    }
     if (-not $script:RepairCmdlet.ShouldProcess('Windows Update', 'Search, download, and install updates')) {
         Add-StepResult -Name 'Windows Update' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
         return
     }
 
     try {
-        Write-RepairLog -Message 'Searching for Windows updates.' -Level 'STEP'
         $session = New-Object -ComObject Microsoft.Update.Session
         $searcher = $session.CreateUpdateSearcher()
         $criteria = "IsInstalled=0 and IsHidden=0 and Type='Software'"
         if ($script:Settings.IncludeDriverUpdates) {
             $criteria = 'IsInstalled=0 and IsHidden=0'
         }
-        $searchResult = $searcher.Search($criteria)
+        $searchResult = Find-WindowsUpdates -Searcher $searcher -Criteria $criteria
         $script:Stats.UpdatesFound = [int]$searchResult.Updates.Count
         Write-RepairLog -Message ("Windows Update found {0} updates." -f $script:Stats.UpdatesFound)
 
         if ($searchResult.Updates.Count -eq 0) {
+            Write-Screen '    No updates found.'
             Add-StepResult -Name 'Windows Update' -Status 'OK' -Detail 'No applicable updates were found.'
             return
         }
 
-        $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
+        $found = @()
         foreach ($update in $searchResult.Updates) {
             $title = [string]$update.Title
             $script:Stats.UpdateTitles.Add($title) | Out-Null
             Write-RepairLog -Message ("Update: {0}" -f $title)
-            if (-not $update.EulaAccepted) {
-                $update.AcceptEula()
-            }
-            [void]$toInstall.Add($update)
+            if (-not $update.EulaAccepted) { $update.AcceptEula() }
+            $found += $update
         }
+        Write-Screen ("    Updates found: {0}" -f $found.Count)
 
-        $downloader = $session.CreateUpdateDownloader()
-        $downloader.Updates = $toInstall
-        $downloadResult = $downloader.Download()
-        $downloaded = 0
-        foreach ($update in $toInstall) {
-            if ($update.IsDownloaded) { $downloaded++ }
-        }
-        $script:Stats.UpdatesDownloaded = $downloaded
-        Write-RepairLog -Message ("Windows Update download result: {0}. Downloaded {1}." -f $downloadResult.ResultCode, $downloaded)
+        $null = Invoke-UpdateJob -Worker $session.CreateUpdateDownloader() -UpdateList $found -Kind 'Download'
+        $ready = @($found | Where-Object { $_.IsDownloaded })
+        $script:Stats.UpdatesDownloaded = $ready.Count
+        Write-RepairLog -Message ("Windows Update downloaded {0}." -f $ready.Count)
 
-        $installer = $session.CreateUpdateInstaller()
-        $installer.Updates = $toInstall
-        $installResult = $installer.Install()
         $installed = 0
-        $failed = 0
-        for ($i = 0; $i -lt $toInstall.Count; $i++) {
-            $one = $installResult.GetUpdateResult($i)
-            if ($one.ResultCode -eq 2) {
-                $installed++
-            }
-            else {
-                $failed++
-                Write-RepairLog -Message ("Update failed: {0} (result {1}, HRESULT {2})" -f $toInstall.Item($i).Title, $one.ResultCode, $one.HResult) -Level 'WARN'
+        $failed = $found.Count - $ready.Count
+        if ($ready.Count -gt 0) {
+            $results = @(Invoke-UpdateJob -Worker $session.CreateUpdateInstaller() -UpdateList $ready -Kind 'Install')
+            for ($i = 0; $i -lt $ready.Count; $i++) {
+                $one = $results[$i]
+                # 2 is succeeded and 3 is succeeded with errors.
+                if ($one.ResultCode -eq 2 -or $one.ResultCode -eq 3) {
+                    $installed++
+                }
+                else {
+                    $failed++
+                    Write-RepairLog -Message ("Update failed: {0} (result {1}, HRESULT {2})" -f $ready[$i].Title, $one.ResultCode, $one.HResult) -Level 'WARN'
+                }
             }
         }
         $script:Stats.UpdatesInstalled = $installed
         $script:Stats.UpdatesFailed = $failed
+        Write-Screen ("    Updates installed: {0} of {1}" -f $installed, $found.Count)
 
-        $detail = 'Found {0}, downloaded {1}, installed {2}, failed {3}.' -f $script:Stats.UpdatesFound, $downloaded, $installed, $failed
-        if ($failed -gt 0) {
-            Add-StepResult -Name 'Windows Update' -Status 'WARN' -Detail $detail
-        }
-        else {
-            Add-StepResult -Name 'Windows Update' -Status 'OK' -Detail $detail
-        }
+        $detail = 'Found {0}, downloaded {1}, installed {2}, failed {3}.' -f $found.Count, $ready.Count, $installed, $failed
+        if ($failed -gt 0) { Add-StepResult -Name 'Windows Update' -Status 'WARN' -Detail $detail }
+        else { Add-StepResult -Name 'Windows Update' -Status 'OK' -Detail $detail }
     }
     catch {
+        Complete-ProgressBar
         Write-RepairError -Context 'Windows Update' -ErrorRecord $_
         Add-StepResult -Name 'Windows Update' -Status 'FAIL' -Detail $_.Exception.Message
     }
@@ -1922,7 +2766,7 @@ function ConvertTo-HtmlText {
 function New-ResultsHtml {
     $freeAfter = Get-SystemDriveFreeBytes
     $script:FreeBytesAfter = $freeAfter
-    $totalCleaned = [int64]$script:Stats.DiskCleanupBytes + [int64]$script:Stats.DirectDeleteBytes
+    $totalCleaned = Get-TotalCleanedBytes
     $elapsed = (Get-Date) - $script:RunStarted
     $pendingText = 'none detected'
     if ($script:Stats.PendingReboot.Count -gt 0) {
@@ -1993,7 +2837,7 @@ function New-ResultsHtml {
     $diskText = 'Disk health was not recorded.'
     if ($script:Stats.DiskHealth.Count -gt 0) { $diskText = ($script:Stats.DiskHealth -join '; ') }
     $profileList = 'None'
-    if ($script:Stats.ProfilesCleaned.Count -gt 0) { $profileList = ($script:Stats.ProfilesCleaned -join '; ') }
+    if ($script:Stats.ProfilesCleaned.Count -gt 0) { $profileList = (($script:Stats.ProfilesCleaned | Sort-Object) -join ', ') }
     $browserList = 'None'
     if ($script:Stats.BrowsersFound.Count -gt 0) { $browserList = ($script:Stats.BrowsersFound -join '; ') }
 
@@ -2039,6 +2883,7 @@ footer { padding: 16px 20px 28px; color: #8cdcff; text-align: center; }
 <div class="grid">
 <div class="card"><div class="label">Disk Cleanup</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.DiskCleanupBytes))</div></div>
 <div class="card"><div class="label">Direct deletes</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.DirectDeleteBytes))</div></div>
+<div class="card"><div class="label">Old restore points</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.RestorePointBytes))</div></div>
 <div class="card"><div class="label">Total cleaned</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $totalCleaned))</div></div>
 <div class="card"><div class="label">Updates found</div><div class="value">$($script:Stats.UpdatesFound)</div></div>
 <div class="card"><div class="label">Updates downloaded</div><div class="value">$($script:Stats.UpdatesDownloaded)</div></div>
@@ -2050,7 +2895,7 @@ footer { padding: 16px 20px 28px; color: #8cdcff; text-align: center; }
 Windows: $(ConvertTo-HtmlText $script:Stats.WindowsCaption) ($(ConvertTo-HtmlText $script:Stats.WindowsVersion))<br>
 Free space before: $(ConvertTo-HtmlText (Format-ByteSize $script:FreeBytesBefore))<br>
 Free space after: $(ConvertTo-HtmlText (Format-ByteSize $freeAfter))<br>
-Elapsed: $(ConvertTo-HtmlText $elapsed.ToString())<br>
+Elapsed: $(ConvertTo-HtmlText $elapsed.ToString('hh\:mm\:ss'))<br>
 Pending restart: $(ConvertTo-HtmlText $pendingText)<br>
 Disk health: $(ConvertTo-HtmlText $diskText)<br>
 Profiles: $(ConvertTo-HtmlText $profileList)<br>
@@ -2115,40 +2960,16 @@ function Write-ResultsReport {
             New-Item -ItemType Directory -Path $desktop -Force | Out-Null
         }
 
-        $html = New-ResultsHtml
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-        $reportHtml = Join-Path $script:ReportDirectory ("PetesRepair-{0}.html" -f $stamp)
+        $script:ReportHtmlCopy = Join-Path $script:ReportDirectory ("PetesRepair-{0}.html" -f $stamp)
         $script:DesktopHtml = Join-Path $desktop $script:Settings.ResultsFileName
         $script:DesktopLog = Join-Path $desktop 'PetesRepair-log.txt'
-        $reportLog = Join-Path $script:ReportDirectory ("PetesRepair-{0}-log.txt" -f $stamp)
-
-        Set-Content -LiteralPath $reportHtml -Value $html -Encoding UTF8
-        Set-Content -LiteralPath $script:DesktopHtml -Value $html -Encoding UTF8
-
-        if ($script:TranscriptStarted) {
-            try { Stop-Transcript | Out-Null } catch { }
-            $script:TranscriptStarted = $false
-        }
-
-        $combined = New-Object System.Collections.Generic.List[string]
-        $combined.Add(("Pete's Repair {0}" -f $script:Version)) | Out-Null
-        $combined.Add($script:Copyright) | Out-Null
-        $combined.Add(("Log: {0}" -f $script:LogFile)) | Out-Null
-        $combined.Add('') | Out-Null
-        if (Test-Path -LiteralPath $script:LogFile) {
-            Get-Content -LiteralPath $script:LogFile | ForEach-Object { $combined.Add($_) | Out-Null }
-        }
-        if ($script:TranscriptFile -and (Test-Path -LiteralPath $script:TranscriptFile)) {
-            $combined.Add('') | Out-Null
-            $combined.Add('----- transcript -----') | Out-Null
-            Get-Content -LiteralPath $script:TranscriptFile | ForEach-Object { $combined.Add($_) | Out-Null }
-        }
-        Set-Content -LiteralPath $reportLog -Value $combined -Encoding ASCII
-        Set-Content -LiteralPath $script:DesktopLog -Value $combined -Encoding ASCII
+        $script:ReportLogCopy = Join-Path $script:ReportDirectory ("PetesRepair-{0}-log.txt" -f $stamp)
 
         Write-RepairLog -Message ("HTML report: {0}" -f $script:DesktopHtml)
         Write-RepairLog -Message ("Desktop log: {0}" -f $script:DesktopLog)
-        Write-RepairLog -Message ("Report copy: {0}" -f $reportHtml)
+        Write-RepairLog -Message ("Report copy: {0}" -f $script:ReportHtmlCopy)
+        Save-ResultsFiles
         $script:ReportWritten = $true
         return $true
     }
@@ -2158,47 +2979,168 @@ function Write-ResultsReport {
     }
 }
 
-# Schedule the HTML report to open the next time this user logs on.
+# Save the report and log copies. Called again after the last steps are recorded.
+function Save-ResultsFiles {
+    $html = New-ResultsHtml
+    Set-Content -LiteralPath $script:ReportHtmlCopy -Value $html -Encoding UTF8 -ErrorAction Stop
+    Set-Content -LiteralPath $script:DesktopHtml -Value $html -Encoding UTF8 -ErrorAction Stop
+
+    $combined = New-Object System.Collections.Generic.List[string]
+    $combined.Add(("Pete's Repair {0}" -f $script:Version)) | Out-Null
+    $combined.Add($script:Copyright) | Out-Null
+    $combined.Add(("Log: {0}" -f $script:LogFile)) | Out-Null
+    $combined.Add('') | Out-Null
+    if (Test-Path -LiteralPath $script:LogFile) {
+        Get-Content -LiteralPath $script:LogFile | ForEach-Object { $combined.Add($_) | Out-Null }
+    }
+    Set-Content -LiteralPath $script:ReportLogCopy -Value $combined -Encoding UTF8
+    Set-Content -LiteralPath $script:DesktopLog -Value $combined -Encoding UTF8
+}
+
+# ---------------------------------------------------------------- logon script
+
+# Build the one-time script that trims solid-state drives, opens the report, and deletes itself.
+function New-LogonScript {
+    param([string]$ReportPath, [string]$UserId, [bool]$RunTrim, [bool]$AsSystem)
+
+    $quote = { param($v) "'" + ([string]$v).Replace("'", "''") + "'" }
+    $header = @(
+        ('$reportPath = {0}' -f (& $quote $ReportPath))
+        ('$userId = {0}' -f (& $quote $UserId))
+        ('$taskName = {0}' -f (& $quote $script:ReportTaskName))
+        ('$logFile = {0}' -f (& $quote $script:LogFile))
+        ('$runTrim = ${0}' -f $RunTrim)
+        ('$asSystem = ${0}' -f $AsSystem)
+    ) -join "`r`n"
+
+    $body = @'
+
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+
+function Write-LogonLog([string]$Message, [string]$Level = 'INFO') {
+    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
+    try { Add-Content -LiteralPath $logFile -Value $line -ErrorAction Stop } catch { }
+}
+
+try {
+    if ($runTrim) {
+        try {
+            $ssds = @(Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string]$_.MediaType -eq 'SSD' })
+            if ($ssds.Count -eq 0) { Write-LogonLog 'No solid-state drive was detected. TRIM was skipped.' }
+            foreach ($ssd in $ssds) {
+                $partitions = @(Get-Partition -DiskNumber ([int]$ssd.DeviceId) -ErrorAction SilentlyContinue)
+                foreach ($partition in $partitions) {
+                    $volume = $partition | Get-Volume -ErrorAction SilentlyContinue
+                    if ($null -eq $volume) { continue }
+                    $name = [string]$volume.Path
+                    if ([string]$volume.DriveLetter -match '[A-Za-z]') { $name = '{0}:' -f $volume.DriveLetter }
+                    if (@('NTFS', 'ReFS') -notcontains [string]$volume.FileSystem) {
+                        Write-LogonLog ("TRIM skipped on {0} ({1})." -f $name, $volume.FileSystem)
+                        continue
+                    }
+                    try {
+                        Optimize-Volume -Path $volume.Path -ReTrim -ErrorAction Stop | Out-Null
+                        Write-LogonLog ("TRIM finished on {0} ({1})." -f $name, $ssd.FriendlyName)
+                    }
+                    catch { Write-LogonLog ("TRIM failed on {0}: {1}" -f $name, $_.Exception.Message) 'WARN' }
+                }
+            }
+        }
+        catch { Write-LogonLog ("TRIM could not run: {0}" -f $_.Exception.Message) 'WARN' }
+    }
+
+    if ($reportPath -and (Test-Path -LiteralPath $reportPath)) {
+        # Give the desktop a moment to finish loading.
+        Start-Sleep -Seconds 10
+        $explorer = Join-Path $env:SystemRoot 'explorer.exe'
+        $argument = '"{0}"' -f $reportPath
+        if ($asSystem) {
+            # SYSTEM has no desktop, so hand the report to the signed-in user.
+            $openTask = $taskName + ' (viewer)'
+            $action = New-ScheduledTaskAction -Execute $explorer -Argument $argument
+            $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive
+            $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+            Register-ScheduledTask -TaskName $openTask -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+            Start-ScheduledTask -TaskName $openTask
+            Start-Sleep -Seconds 5
+            Unregister-ScheduledTask -TaskName $openTask -Confirm:$false -ErrorAction SilentlyContinue
+        }
+        else {
+            Start-Process -FilePath $explorer -ArgumentList $argument
+        }
+        Write-LogonLog ("Opened {0}." -f $reportPath)
+    }
+}
+catch { Write-LogonLog ("Logon script: {0}" -f $_.Exception.Message) 'WARN' }
+finally {
+    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+}
+'@
+    return $header + "`r`n" + $body
+}
+
+# Schedule the one-time logon script.
 function Register-ReportOpenTask {
-    if ($script:Settings.SkipOpenReportOnLogon) {
-        Add-StepResult -Name 'Open report at logon' -Status 'SKIP' -Detail 'Skipped by setting.'
+    $reportPath = ''
+    if (-not $script:Settings.SkipOpenReportOnLogon -and $script:ReportWritten) { $reportPath = [string]$script:DesktopHtml }
+    $runTrim = -not $script:Settings.SkipTrim
+    if (-not $reportPath -and -not $runTrim) {
+        Add-StepResult -Name 'Next logon task' -Status 'SKIP' -Detail 'Skipped by setting.'
         return
     }
-    if (-not $script:ReportWritten -or [string]::IsNullOrWhiteSpace($script:DesktopHtml)) {
-        Add-StepResult -Name 'Open report at logon' -Status 'WARN' -Detail 'The HTML report was not written, so no logon task was created.'
-        return
-    }
-    if (-not $script:RepairCmdlet.ShouldProcess($script:ReportTaskName, 'Open results.html at the next logon')) {
-        Add-StepResult -Name 'Open report at logon' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
+    if (-not $script:RepairCmdlet.ShouldProcess($script:ReportTaskName, 'Run TRIM and open results.html at the next logon')) {
+        Add-StepResult -Name 'Next logon task' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
         return
     }
 
     try {
         Unregister-ScheduledTask -TaskName $script:ReportTaskName -Confirm:$false -ErrorAction SilentlyContinue
-        $userId = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $adminId = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $userId = $adminId
         try {
             $computer = Get-CimInstance -ClassName Win32_ComputerSystem
-            if (-not [string]::IsNullOrWhiteSpace([string]$computer.UserName)) {
-                $userId = [string]$computer.UserName
-            }
+            if (-not [string]::IsNullOrWhiteSpace([string]$computer.UserName)) { $userId = [string]$computer.UserName }
         }
         catch {
-            Write-RepairLog -Message 'Could not read the logged-on user for the report task.' -Level 'WARN'
+            Write-RepairLog -Message 'Could not read the logged-on user for the logon task.' -Level 'WARN'
         }
 
-        $argument = '/c start "" "{0}"' -f $script:DesktopHtml
-        $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument $argument
+        # TRIM needs administrator rights. When another account approved elevation, run as SYSTEM.
+        $asSystem = ($userId -ne $adminId)
+        $content = New-LogonScript -ReportPath $reportPath -UserId $userId -RunTrim $runTrim -AsSystem $asSystem
+        Write-TaskScript -Path $script:LogonHelperPath -Content $content
+
+        $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $argument = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $script:LogonHelperPath
+        $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+        if (-not $asSystem -and [Environment]::OSVersion.Version.Build -ge 19041 -and (Test-Path -LiteralPath $conhost)) {
+            # A headless console keeps any window from flashing at logon.
+            $action = New-ScheduledTaskAction -Execute $conhost -Argument ('--headless "{0}" {1}' -f $powershell, $argument)
+        }
+        else {
+            $action = New-ScheduledTaskAction -Execute $powershell -Argument $argument
+        }
+
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
-        $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive
-        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-        Register-ScheduledTask -TaskName $script:ReportTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-        Add-StepResult -Name 'Open report at logon' -Status 'OK' -Detail ("{0} will open when {1} logs on." -f $script:DesktopHtml, $userId)
+        if ($asSystem) { $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
+        else { $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Highest }
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+        Register-ScheduledTask -TaskName $script:ReportTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+
+        $work = @()
+        if ($runTrim) { $work += 'TRIM will run on solid-state drives' }
+        if ($reportPath) { $work += 'the report will open' }
+        Add-StepResult -Name 'Next logon task' -Status 'OK' -Detail ("When {0} logs on next, {1}." -f $userId, ($work -join ' and '))
     }
     catch {
-        Write-RepairError -Context 'Open report at logon' -ErrorRecord $_
-        Add-StepResult -Name 'Open report at logon' -Status 'WARN' -Detail $_.Exception.Message
+        Write-RepairError -Context 'Next logon task' -ErrorRecord $_
+        Add-StepResult -Name 'Next logon task' -Status 'WARN' -Detail $_.Exception.Message
     }
 }
+
+# ---------------------------------------------------------------- extra repairs
 
 # Analyze and clean the component store. ResetBase runs only when requested.
 function Invoke-ComponentStoreCleanup {
@@ -2208,11 +3150,16 @@ function Invoke-ComponentStoreCleanup {
     }
 
     $dism = Join-Path $env:SystemRoot 'System32\dism.exe'
-    Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/AnalyzeComponentStore') -Name 'DISM AnalyzeComponentStore' -SuccessCodes @(0, 3010) | Out-Null
-    Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/StartComponentCleanup') -Name 'DISM StartComponentCleanup' -SuccessCodes @(0, 3010) | Out-Null
+    Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/AnalyzeComponentStore') -Name 'DISM AnalyzeComponentStore' -SuccessCodes @(0, 3010) -ShowProgress -ProgressLabel 'Checking old components' | Out-Null
 
-    if ($script:Settings.ResetBase) {
-        Invoke-NativeCommand -FilePath $dism -ArgumentList @('/Online', '/Cleanup-Image', '/StartComponentCleanup', '/ResetBase') -Name 'DISM ResetBase' -SuccessCodes @(0, 3010) | Out-Null
+    $freeBefore = Get-SystemDriveFreeBytes
+    $arguments = @('/Online', '/Cleanup-Image', '/StartComponentCleanup')
+    $name = 'DISM StartComponentCleanup'
+    if ($script:Settings.ResetBase) { $arguments += '/ResetBase'; $name = 'DISM ResetBase' }
+    Invoke-NativeCommand -FilePath $dism -ArgumentList $arguments -Name $name -SuccessCodes @(0, 3010) -ShowProgress -ProgressLabel 'Removing old components' | Out-Null
+    $freeAfter = Get-SystemDriveFreeBytes
+    if ($null -ne $freeBefore -and $null -ne $freeAfter -and $freeAfter -gt $freeBefore) {
+        Add-CleanedBytes -Bytes ($freeAfter - $freeBefore)
     }
 }
 
@@ -2225,9 +3172,9 @@ function Invoke-NetworkReset {
 
     $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
     $ipconfig = Join-Path $env:SystemRoot 'System32\ipconfig.exe'
-    Invoke-NativeCommand -FilePath $netsh -ArgumentList @('winsock', 'reset') -Name 'Winsock reset' -SuccessCodes @(0) | Out-Null
-    Invoke-NativeCommand -FilePath $netsh -ArgumentList @('int', 'ip', 'reset') -Name 'TCP/IP reset' -SuccessCodes @(0) | Out-Null
-    Invoke-NativeCommand -FilePath $ipconfig -ArgumentList @('/flushdns') -Name 'DNS flush' -SuccessCodes @(0) | Out-Null
+    Invoke-NativeCommand -FilePath $netsh -ArgumentList @('winsock', 'reset') -Name 'Winsock reset' | Out-Null
+    Invoke-NativeCommand -FilePath $netsh -ArgumentList @('int', 'ip', 'reset') -Name 'TCP/IP reset' | Out-Null
+    Invoke-NativeCommand -FilePath $ipconfig -ArgumentList @('/flushdns') -Name 'DNS flush' | Out-Null
 }
 
 # Verify the WMI repository and salvage it only when verification fails.
@@ -2238,72 +3185,130 @@ function Invoke-WmiRepair {
     }
 
     $winmgmt = Join-Path $env:SystemRoot 'System32\wbem\winmgmt.exe'
-    Write-RepairLog -Message 'Verifying the WMI repository.' -Level 'STEP'
-    $verifyOutput = & $winmgmt /verifyrepository 2>&1
-    $verifyText = (@($verifyOutput) | ForEach-Object { [string]$_ }) -join ' '
-    Write-RepairLog -Message $verifyText
+    $verify = Invoke-HiddenCommand -FilePath $winmgmt -ArgumentList @('/verifyrepository')
 
-    if ($verifyText -match '\binconsistent\b') {
+    if ($verify.Text -match '\binconsistent\b') {
         Write-RepairLog -Message 'WMI repository is inconsistent. Starting salvage.' -Level 'WARN'
-        $salvageOutput = & $winmgmt /salvagerepository 2>&1
-        $salvageText = (@($salvageOutput) | ForEach-Object { [string]$_ }) -join ' '
-        Write-RepairLog -Message $salvageText
-        if ($LASTEXITCODE -eq 0) {
-            Add-StepResult -Name 'WMI' -Status 'WARN' -Detail 'Repository was inconsistent and salvage was requested.'
-        }
-        else {
-            Add-StepResult -Name 'WMI' -Status 'FAIL' -Detail $salvageText
-        }
+        $salvage = Invoke-HiddenCommand -FilePath $winmgmt -ArgumentList @('/salvagerepository')
+        if ($salvage.Code -eq 0) { Add-StepResult -Name 'WMI' -Status 'WARN' -Detail 'Repository was inconsistent and salvage was requested.' }
+        else { Add-StepResult -Name 'WMI' -Status 'FAIL' -Detail $salvage.Text }
     }
-    elseif ($verifyText -match '\bconsistent\b' -or $LASTEXITCODE -eq 0) {
+    elseif ($verify.Text -match '\bconsistent\b' -or $verify.Code -eq 0) {
         Add-StepResult -Name 'WMI' -Status 'OK' -Detail 'WMI repository is consistent.'
     }
     else {
-        Add-StepResult -Name 'WMI' -Status 'WARN' -Detail $verifyText
+        Add-StepResult -Name 'WMI' -Status 'WARN' -Detail $verify.Text
     }
 }
 
-# Re-register installed Microsoft Store apps.
+# ---------------------------------------------------------------- Store apps
+
+# Close processes that belong to the named app packages.
+function Close-StoreApps {
+    param([string[]]$PackageNames)
+
+    # Leave the Windows shell and the console running this script alone.
+    $protected = @('explorer', 'powershell', 'pwsh', 'conhost', 'OpenConsole', 'WindowsTerminal', 'dwm', 'csrss', 'winlogon', 'sihost', 'svchost')
+    $closed = 0
+    $processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
+    foreach ($name in $PackageNames) {
+        if (-not $name -or $name -eq 'Microsoft.WindowsTerminal') { continue }
+        foreach ($process in $processes) {
+            $path = [string]$process.ExecutablePath
+            if (-not $path) { continue }
+            if ($path.IndexOf(('\{0}_' -f $name), [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            $image = [IO.Path]::GetFileNameWithoutExtension($path)
+            if ($protected -contains $image -or $process.ProcessId -eq $PID) { continue }
+            try {
+                Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop
+                $closed++
+                Write-RepairLog -Message ("Closed {0} for {1}." -f $image, $name)
+            }
+            catch { }
+        }
+    }
+    if ($closed -gt 0) { Start-Sleep -Seconds 2 }
+    return $closed
+}
+
+# Re-register installed Microsoft Store apps. Only Custom mode uses this.
 function Invoke-StoreRepair {
     if (-not $script:RepairCmdlet.ShouldProcess('Microsoft Store apps', 'Re-register installed Store apps')) {
         Add-StepResult -Name 'Store repair' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
         return
     }
-
     if (-not (Get-Command -Name 'Get-AppxPackage' -ErrorAction SilentlyContinue)) {
         Add-StepResult -Name 'Store repair' -Status 'SKIP' -Detail 'Appx commands are not available on this Windows edition.'
         return
     }
 
     $ok = 0
+    $current = 0
     $failed = 0
-    $packages = @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue)
-    foreach ($package in $packages) {
-        if ([string]::IsNullOrWhiteSpace([string]$package.InstallLocation)) {
-            continue
-        }
-        $manifest = Join-Path $package.InstallLocation 'AppXManifest.xml'
-        if (-not (Test-Path -LiteralPath $manifest)) {
-            continue
-        }
-        try {
-            Add-AppxPackage -DisableDevelopmentMode -Register $manifest -ErrorAction Stop
-            $ok++
-        }
-        catch {
-            $failed++
-            Write-RepairLog -Message ("Store package failed: {0} ({1})" -f $package.Name, $_.Exception.Message) -Level 'WARN'
-        }
+    $all = @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | Where-Object {
+        $_.InstallLocation -and (Test-Path -LiteralPath (Join-Path $_.InstallLocation 'AppXManifest.xml'))
+    })
+
+    # Keep only the newest version of each package. Older copies count as up to date.
+    $packages = @()
+    foreach ($group in @($all | Group-Object Name)) {
+        $sorted = @($group.Group | Sort-Object { [version]$_.Version } -Descending)
+        $packages += $sorted[0]
+        $current += $sorted.Count - 1
     }
 
-    if ($ok -eq 0 -and $failed -eq 0) {
+    $runningPaths = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.ExecutablePath } | Where-Object { $_ -like '*\WindowsApps\*' })
+    $done = 0
+    foreach ($package in $packages) {
+        $done++
+        Show-ProgressBar -Percent (100.0 * $done / $packages.Count) -Label 'Redeploying apps'
+        $name = [string]$package.Name
+        $manifest = Join-Path $package.InstallLocation 'AppXManifest.xml'
+        $canClose = ($name -ne 'Microsoft.WindowsTerminal')
+
+        if ($canClose -and @($runningPaths | Where-Object { $_.IndexOf(('\{0}_' -f $name), [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0) {
+            Close-StoreApps -PackageNames @($name) | Out-Null
+        }
+
+        try {
+            Add-AppxPackage -DisableDevelopmentMode -Register $manifest -WarningAction SilentlyContinue -ErrorAction Stop
+            $ok++
+            continue
+        }
+        catch { $message = [string]$_.Exception.Message }
+
+        if ($message -match '0x80073D02') {
+            # Close every app Windows named, then try once more.
+            $blockers = @($name)
+            foreach ($match in [regex]::Matches($message, '([A-Za-z0-9.\-]+)_\d+(\.\d+){3}_[A-Za-z0-9]+_')) { $blockers += $match.Groups[1].Value }
+            Close-StoreApps -PackageNames ($blockers | Select-Object -Unique) | Out-Null
+            try {
+                Add-AppxPackage -DisableDevelopmentMode -Register $manifest -WarningAction SilentlyContinue -ErrorAction Stop
+                $ok++
+                continue
+            }
+            catch { $message = [string]$_.Exception.Message }
+        }
+
+        # A higher version is already installed. This is expected and is not logged.
+        if ($message -match '0x80073D06') {
+            $current++
+            continue
+        }
+        $failed++
+        Write-RepairLog -Message ("Store package failed: {0} ({1})" -f $name, $message) -Level 'WARN'
+    }
+    Complete-ProgressBar
+
+    $detail = 'Re-registered {0} packages. {1} already up to date.' -f $ok, $current
+    if ($ok -eq 0 -and $current -eq 0 -and $failed -eq 0) {
         Add-StepResult -Name 'Store repair' -Status 'WARN' -Detail 'No Store packages were re-registered.'
     }
     elseif ($failed -gt 0) {
-        Add-StepResult -Name 'Store repair' -Status 'WARN' -Detail ("Re-registered {0} packages. {1} packages could not be re-registered." -f $ok, $failed)
+        Add-StepResult -Name 'Store repair' -Status 'WARN' -Detail ("{0} {1} packages could not be re-registered." -f $detail, $failed)
     }
     else {
-        Add-StepResult -Name 'Store repair' -Status 'OK' -Detail ("Re-registered {0} packages." -f $ok)
+        Add-StepResult -Name 'Store repair' -Status 'OK' -Detail $detail
     }
 }
 
@@ -2355,47 +3360,43 @@ function Invoke-PolicyRefresh {
     }
 
     $gpupdate = Join-Path $env:SystemRoot 'System32\gpupdate.exe'
-    Invoke-NativeCommand -FilePath $gpupdate -ArgumentList @('/force') -Name 'Group Policy refresh' -SuccessCodes @(0) | Out-Null
+    # Answer "N" if gpupdate asks to log off or restart.
+    Invoke-NativeCommand -FilePath $gpupdate -ArgumentList @('/force', '/wait:600') -Name 'Group Policy refresh' -InputText "N`r`nN`r`n" | Out-Null
 }
+
+# ---------------------------------------------------------------- ending
 
 # Schedule the disk check on the system drive for the coming restart.
 function Start-SystemDiskCheck {
-    if ($script:Settings.SkipChkdsk) {
-        Add-StepResult -Name 'CHKDSK' -Status 'SKIP' -Detail 'Skipped by setting.'
-        return
-    }
     if (-not $script:RepairCmdlet.ShouldProcess($script:SystemDrive, 'Schedule the disk check')) {
         Add-StepResult -Name 'CHKDSK' -Status 'SKIP' -Detail 'Skipped by WhatIf.'
         return
     }
 
-    $flags = '/f /r'
-    if ($script:Settings.ChkdskFixOnly) { $flags = '/f' }
-    Write-RepairLog -Message ("Scheduling chkdsk {0} on {1}." -f $flags, $script:SystemDrive) -Level 'STEP'
-    $command = 'echo Y| chkdsk {0} {1}' -f $script:SystemDrive, $flags
-    $output = & cmd.exe /c $command 2>&1
-    foreach ($line in @($output)) {
-        $text = [string]$line
-        if (-not [string]::IsNullOrWhiteSpace($text)) {
-            Write-RepairLog -Message $text
-        }
-    }
+    $flags = @('/f')
+    $stages = 'three-stage'
+    if ($script:Plan.FiveStageCheck) { $flags = @('/f', '/r'); $stages = 'five-stage' }
+    $flagText = $flags -join ' '
 
-    $joined = (@($output) | ForEach-Object { [string]$_ }) -join ' '
-    if ($joined -match 'scheduled|next time the system restarts|cannot run because the volume is in use') {
-        Add-StepResult -Name 'CHKDSK' -Status 'OK' -Detail ("chkdsk {0} is scheduled for the restart." -f $flags)
+    $chkdsk = Join-Path $env:SystemRoot 'System32\chkdsk.exe'
+    $result = Invoke-HiddenCommand -FilePath $chkdsk -ArgumentList (@($script:SystemDrive) + $flags) -InputText "Y`r`nY`r`n"
+
+    if ($result.Text -match 'scheduled|next time the system restarts|will be checked the next time') {
+        Add-StepResult -Name 'CHKDSK' -Status 'OK' -Detail ("The {0} check (chkdsk {1}) is scheduled for the restart." -f $stages, $flagText)
     }
-    elseif ($LASTEXITCODE -eq 0) {
+    elseif ($result.Code -eq 0) {
         Add-StepResult -Name 'CHKDSK' -Status 'OK' -Detail 'chkdsk finished.'
+    }
+    elseif ($result.Text -match 'cannot run because the volume is in use') {
+        Add-StepResult -Name 'CHKDSK' -Status 'OK' -Detail ("The {0} check (chkdsk {1}) was requested for the restart." -f $stages, $flagText)
     }
     else {
         Add-StepResult -Name 'CHKDSK' -Status 'WARN' -Detail 'chkdsk did not clearly report that the scan was scheduled.'
     }
 }
 
-# Print the step results and free-space change.
+# Log the step results and free-space change.
 function Write-RunSummary {
-    Write-Host ''
     Write-RepairLog -Message 'Repair summary' -Level 'STEP'
     foreach ($step in $script:StepResults) {
         Write-RepairLog -Message ('{0}: {1} - {2}' -f $step.Status, $step.Name, $step.Detail)
@@ -2403,10 +3404,10 @@ function Write-RunSummary {
 
     $freeAfter = Get-SystemDriveFreeBytes
     $script:FreeBytesAfter = $freeAfter
-    $totalCleaned = [int64]$script:Stats.DiskCleanupBytes + [int64]$script:Stats.DirectDeleteBytes
     Write-RepairLog -Message ('Disk Cleanup recovered: {0}' -f (Format-ByteSize $script:Stats.DiskCleanupBytes))
     Write-RepairLog -Message ('Direct deletes recovered: {0}' -f (Format-ByteSize $script:Stats.DirectDeleteBytes))
-    Write-RepairLog -Message ('Total cleaned: {0}' -f (Format-ByteSize $totalCleaned))
+    Write-RepairLog -Message ('Old restore points recovered: {0}' -f (Format-ByteSize $script:Stats.RestorePointBytes))
+    Write-RepairLog -Message ('Total cleaned: {0}' -f (Format-ByteSize (Get-TotalCleanedBytes)))
     Write-RepairLog -Message ('Free space before: {0}' -f (Format-ByteSize $script:FreeBytesBefore))
     Write-RepairLog -Message ('Free space after: {0}' -f (Format-ByteSize $freeAfter))
     Write-RepairLog -Message ('Updates found/downloaded/installed: {0}/{1}/{2}' -f $script:Stats.UpdatesFound, $script:Stats.UpdatesDownloaded, $script:Stats.UpdatesInstalled)
@@ -2442,7 +3443,7 @@ function Remove-RepairScript {
 # Restart after the configured delay.
 function Start-RepairRestart {
     if ($script:Settings.SkipReboot) {
-        Write-RepairLog -Message 'SkipReboot is set. The computer was not restarted.' -Level 'WARN'
+        Write-RepairLog -Message 'SkipReboot is set. The computer was not restarted.'
         return
     }
     if ($WhatIfPreference) {
@@ -2452,117 +3453,97 @@ function Start-RepairRestart {
 
     $delay = [int]$script:Settings.RebootDelaySeconds
     Write-RepairLog -Message ("Restarting in {0} seconds." -f $delay) -Level 'STEP'
+    Write-Screen ("Restarting in {0} seconds..." -f $delay)
     $shutdown = Join-Path $env:SystemRoot 'System32\shutdown.exe'
     $comment = "Pete's Repair finished. Restarting in {0} seconds." -f $delay
-    & $shutdown /r /t $delay /c $comment
+    Invoke-HiddenCommand -FilePath $shutdown -ArgumentList @('/r', '/t', [string]$delay, '/c', $comment) | Out-Null
 }
 
-# Run the original repair flow: update task, cleanup, spooler, Windows Update, DISM, SFC.
-function Invoke-RepairMode {
-    $firstHandlers = @(
-        'Active Setup Temp Folders',
-        'Downloaded Program Files',
-        'Internet Cache Files',
-        'Memory Dump Files',
-        'Old ChkDsk Files',
-        'Previous Installations',
-        'Recycle Bin',
-        'Service Pack Cleanup',
-        'System error memory dump files',
-        'System error minidump files',
-        'Temporary Files',
-        'Temporary Setup Files',
-        'Thumbnail Cache',
-        'Upgrade Discarded Files'
-    )
-    $secondHandlers = @(
-        'Update Cleanup',
-        'Temporary Files'
-    )
+# Run every planned job. All cleanup finishes before Windows updates start,
+# and the network reset waits until after them so downloads keep their connection.
+function Invoke-RepairPlan {
+    $script:Plan.Preflight = $true
+    $script:Plan.RestorePoint = -not $script:Settings.SkipRestorePoint
 
-    Register-UpdateScanTask
-    Invoke-DiskCleanup -Label 'Disk cleanup' -Handlers $firstHandlers
-    Clear-PrintSpooler
-    Reset-WindowsUpdateCache
-    Invoke-DiskCleanup -Label 'Update cleanup' -Handlers $secondHandlers
-    Invoke-ComponentRepair
-    Invoke-SystemFileCheck
-}
+    Invoke-RepairStage -Job 'Preflight' -Title 'system checks' -Action { Invoke-Preflight }
+    Invoke-RepairStage -Job 'RestorePoint' -Title 'restore point creation' -Action { New-RepairRestorePoint }
+    Invoke-RepairStage -Job 'RestorePointCleanup' -Title 'old restore point cleanup' -ShowSpace -Action { Clear-OldRestorePoints }
+    Invoke-RepairStage -Job 'UpdateScanTask' -Title 'update scan setup' -Action { Register-UpdateScanTask }
+    Invoke-RepairStage -Job 'Spooler' -Title 'print queue cleanup' -ShowSpace -Action { Clear-PrintSpooler }
+    Invoke-RepairStage -Job 'UpdateReset' -Title 'Windows Update cache reset' -Action { Reset-WindowsUpdateCache }
+    Invoke-RepairStage -Job 'OldUpdateFolders' -Title 'old update file cleanup' -ShowSpace -Action { Remove-OldUpdateFolders }
+    Invoke-RepairStage -Job 'DiskCleanup' -Title 'disk cleanup' -ShowSpace -Action { Invoke-DiskCleanup }
+    Invoke-RepairStage -Job 'ProfileCleanup' -Title 'profile cache cleanup' -ShowSpace -Action { Clear-AllProfileCaches -Kind 'Cache' }
+    Invoke-RepairStage -Job 'BrowserCache' -Title 'browser cache cleanup' -ShowSpace -Action { Clear-AllProfileCaches -Kind 'Browser' }
+    Invoke-RepairStage -Job 'SignInData' -Title 'browser sign-in cleanup' -ShowSpace -Action { Clear-AllProfileCaches -Kind 'SignIn' }
+    Invoke-RepairStage -Job 'Dism' -Title 'Windows image repair' -Action { Invoke-ComponentRepair }
+    Invoke-RepairStage -Job 'Sfc' -Title 'system file check' -Action { Invoke-SystemFileCheck }
+    Invoke-RepairStage -Job 'ComponentCleanup' -Title 'old Windows component cleanup' -ShowSpace -Action { Invoke-ComponentStoreCleanup }
+    Invoke-RepairStage -Job 'StoreApps' -Title 'Store app redeployment' -Action { Invoke-StoreRepair }
+    Invoke-RepairStage -Job 'SearchRebuild' -Title 'search index rebuild' -ShowSpace -Action { Invoke-SearchRebuild }
+    Invoke-RepairStage -Job 'Wmi' -Title 'WMI check' -Action { Invoke-WmiRepair }
+    Invoke-RepairStage -Job 'PolicyRefresh' -Title 'Group Policy refresh' -Action { Invoke-PolicyRefresh }
+    Invoke-RepairStage -Job 'Updates' -Title 'Windows Update' -Action { Install-WindowsUpdates }
+    Invoke-RepairStage -Job 'NetworkReset' -Title 'network reset' -Action { Invoke-NetworkReset }
 
-# Add profile caches, browser caches, and sign-in cleanup when Toolkit or ClearSignInData is set.
-function Invoke-FullExtras {
-    $includeSignIn = $script:Settings.ClearSignInData -or ($script:SelectedMode -eq 'Toolkit')
-    Clear-AllProfileCaches -IncludeSignInData:$includeSignIn
-}
-
-# Run the extra Toolkit repairs after Full mode.
-function Invoke-ToolkitExtras {
-    Invoke-ComponentStoreCleanup
-    Invoke-StoreRepair
-    Invoke-SearchRebuild
-    Invoke-WmiRepair
-    Invoke-PolicyRefresh
-    Invoke-NetworkReset
+    $checkTitle = 'three-stage disk check setup'
+    if ($script:Plan.FiveStageCheck) { $checkTitle = 'five-stage disk check setup' }
+    Invoke-RepairStage -Job 'DiskCheck' -Title $checkTitle -Action { Start-SystemDiskCheck }
 }
 
 # --- main ---
 # Help can run without administrator rights. Every repair run elevates first.
 
-Initialize-RepairTheme
-
 if ($Help) {
     Show-RepairHelp
-    Restore-RepairTheme
     exit 0
 }
 
 if ($env:OS -ne 'Windows_NT') {
-    Write-Host 'This script runs on Windows in Windows PowerShell 5.1.' -ForegroundColor Cyan
-    Restore-RepairTheme
+    Write-Host 'This script runs on Windows in Windows PowerShell 5.1.'
     exit 1
 }
 
 Request-Elevation
 $script:RepairCmdlet = $PSCmdlet
 Import-BoundSettings
-Initialize-RepairLogging
+Set-RepairColors
 
 try {
     Show-RepairBanner
     Select-RepairMode
-    if ($script:MenuDriven) {
-        # Settings chosen in the menu can change the log folders, so recreate them if needed.
-        Initialize-RepairLogging
-    }
-    Write-RepairLog -Message ("Mode: {0}" -f $script:SelectedMode) -Level 'STEP'
+    Set-RepairPlan
+    Initialize-RepairLogging
+
+    Write-Screen ''
+    Write-Screen ("Starting {0} mode." -f ($script:SelectedMode -replace 'ExtendedFull', 'Extended Full'))
+    Write-Screen ''
+    Write-RepairLog -Message ("Mode: {0} {1}" -f $script:SelectedMode, ($script:SelectedCategories -join ', ')) -Level 'STEP'
     Write-RepairLog -Message ("Settings: {0}" -f (($script:Settings.GetEnumerator() | Sort-Object Name | ForEach-Object { '{0}={1}' -f $_.Key, $_.Value }) -join '; '))
+    Write-RepairLog -Message ("Jobs: {0}" -f (($script:Plan.GetEnumerator() | Where-Object { $_.Value } | Sort-Object Name | ForEach-Object { $_.Key }) -join ', '))
 
-    Invoke-Preflight
-    New-RepairRestorePoint
-    Invoke-RepairMode
-
-    if ($script:SelectedMode -eq 'Full' -or $script:SelectedMode -eq 'Toolkit') {
-        Invoke-FullExtras
-    }
-    elseif ($script:Settings.ClearSignInData) {
-        Clear-AllProfileCaches -IncludeSignInData
-    }
-
-    if ($script:SelectedMode -eq 'Toolkit') {
-        Invoke-ToolkitExtras
-    }
-    elseif ($script:Settings.ResetBase) {
-        Invoke-ComponentStoreCleanup
-    }
-
-    Install-WindowsUpdates
+    Initialize-NativeHelpers
+    Invoke-RepairPlan
     Write-RunSummary
+
+    Write-Screen 'Writing the report...'
     $reportOk = Write-ResultsReport
     if (-not $reportOk -and -not $WhatIfPreference) {
         Write-RepairLog -Message 'The HTML report could not be written. The script will stay on disk.' -Level 'ERROR'
+        Write-Screen ("The report could not be written. The log is at {0}" -f $script:LogFile)
     }
     Register-ReportOpenTask
-    Start-SystemDiskCheck
+    if ($reportOk) {
+        try { Save-ResultsFiles } catch { Write-RepairError -Context 'Results report' -ErrorRecord $_ }
+    }
+
+    Write-Screen ''
+    Write-Screen ("Finished. Total space saved: {0}" -f (Format-ByteSize (Get-TotalCleanedBytes)))
+    if ($reportOk) {
+        Write-Screen ("Report: {0}" -f $script:DesktopHtml)
+        if (-not $script:Settings.SkipOpenReportOnLogon) { Write-Screen 'The report will open the next time you log on.' }
+    }
+
     Start-RepairRestart
     Remove-RepairScript
 
@@ -2573,18 +3554,14 @@ try {
     exit 0
 }
 catch {
-    if ($_.Exception) {
-        Write-RepairError -Context 'Unhandled error' -ErrorRecord $_
+    Write-RepairError -Context 'Unhandled error' -ErrorRecord $_
+    Write-Screen ("The repair stopped: {0}" -f $_.Exception.Message)
+    if ($script:LogFile) {
+        Write-Screen ("Log: {0}" -f $script:LogFile)
+        try { Write-ResultsReport | Out-Null } catch { }
     }
-    else {
-        Write-RepairLog -Message ([string]$_) -Level 'ERROR'
-    }
-    try { Write-ResultsReport | Out-Null } catch { }
     exit 1
 }
 finally {
-    if ($script:TranscriptStarted) {
-        try { Stop-Transcript | Out-Null } catch { }
-    }
-    Restore-RepairTheme
+    Restore-RepairColors
 }
