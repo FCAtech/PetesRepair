@@ -14,7 +14,7 @@ Start the script from PowerShell. Windows often opens a `.ps1` file in an editor
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1
 ```
 
-With no mode switch, the script shows a black-and-blue Matrix menu under an ASCII banner of a 1980s computer on the fritz. The menu can also change settings that were not passed as switches. Pass a mode switch to skip the menu:
+With no mode switch, the script shows a black-and-blue menu. The menu can also change settings that were not passed as switches. Pass a mode switch to skip the menu:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Full

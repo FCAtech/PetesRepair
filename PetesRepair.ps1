@@ -7,7 +7,7 @@
     Copyright (c) 2026 Harold Neel
 
     Pete's Repair cleans and repairs a Windows PC. It elevates itself, runs the
-    selected mode, writes a detailed log and a Matrix-themed results.html report,
+    selected mode, writes a detailed log and a black-and-blue results.html report,
     and schedules that report to open the next time the user logs on.
 
     With no mode switch, a blue-on-black menu asks for the mode and any setting
@@ -565,45 +565,13 @@ function Restore-RepairTheme {
     $script:ThemeSaved = $false
 }
 
-# ASCII art of a 1980s PC on the fritz, with PetesRepair.ps1 around it.
-function Get-RepairAsciiArt {
-    $art = @'
-     . : 1 0 1 : .      P E T E ' S   R E P A I R      . : 0 1 0 : .
-    PetesRepair.ps1                                        PetesRepair.ps1
-
-    +--------------------------------------------------------------------+
-    |   .------------------------------------------------------------.   |
-    |   |                                                            |   |
-    |   | C:\> _                                                     |   |
-    |   | BAD COMMAND OR FILE NAME                                   |   |
-    |   | GENERAL FAILURE READING DRIVE C                            |   |
-    |   | :: * ::    NO SIGNAL    :: * ::     * static *             |   |
-    |   | ////  flicker  ////         screen tearing                 |   |
-    |   |                                                            |   |
-    |   '------------------------------------------------------------'   |
-    |       (o)                                           [ POWER ]      |
-    +--------------------------------------------------------------------+
-    +--------------------------------------------------------------------+
-    |   [####]  5.25in floppy      1984 PC      PETE'S REPAIR   [||||]   |
-    +--------------------------------------------------------------------+
-    +--------------------------------------------------------------------+
-    |  QWERTY   [][][][][][][][][][][][][][][]    ENTER     SPACE        |
-    +____________________________________________________________________+
-
-    PetesRepair.ps1     cleanup   DISM   SFC   chkdsk      PetesRepair.ps1
-'@
-    return @($art -split '\r?\n')
-}
-
-# Show the Matrix banner and pause so it can be read.
+# Show the copyright banner and pause so it can be read.
 function Show-RepairBanner {
     Write-Host ''
-    foreach ($line in (Get-RepairAsciiArt)) {
-        Write-Host $line -ForegroundColor Cyan
-    }
-    Write-Host ''
+    Write-Host '============================================================' -ForegroundColor Cyan
     Write-Host ("  PETE'S REPAIR  {0}" -f $script:Version) -ForegroundColor Cyan
     Write-Host ("  {0}" -f $script:Copyright) -ForegroundColor Cyan
+    Write-Host '============================================================' -ForegroundColor Cyan
     Write-Host ''
 
     $seconds = [int]$script:Settings.StartupPauseSeconds
@@ -1918,7 +1886,7 @@ function ConvertTo-HtmlText {
     return [System.Net.WebUtility]::HtmlEncode($Text)
 }
 
-# Build the Matrix-themed HTML report.
+# Build the black-and-blue HTML report. CSS is embedded in the file.
 function New-ResultsHtml {
     $freeAfter = Get-SystemDriveFreeBytes
     $script:FreeBytesAfter = $freeAfter
@@ -2001,101 +1969,190 @@ function New-ResultsHtml {
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pete's Repair results</title>
-<style>
-body { margin: 0; font-family: Consolas, "Lucida Console", "Courier New", monospace; background: #000000; color: #8cdcff; }
-header { padding: 22px 20px 18px; background: #000000; border-bottom: 1px solid #1e7fbf; }
-h1 { margin: 12px 0 6px; font-size: 28px; color: #b6ecff; font-weight: normal; }
-.sub { color: #8cdcff; }
-pre.ascii { margin: 0; color: #8cdcff; font-size: clamp(7px, 1.85vw, 15px); line-height: 1.15; text-shadow: 0 0 8px rgba(90, 200, 255, 0.55); overflow-x: auto; }
-@media (max-width: 820px) { header { padding: 12px 8px; } pre.ascii { font-size: 8px; } }
-main { padding: 20px; max-width: 1100px; margin: 0 auto; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-.card { background: #000000; border: 1px solid #1e7fbf; border-radius: 8px; padding: 14px; }
-.card .label { color: #8cdcff; font-size: 13px; }
-.card .value { font-size: 22px; margin-top: 6px; color: #b6ecff; }
-section { margin-top: 22px; background: #000000; border: 1px solid #1e7fbf; border-radius: 8px; padding: 16px; }
-h2 { margin-top: 0; color: #b6ecff; font-size: 18px; font-weight: normal; }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 8px; border-bottom: 1px solid #14527a; vertical-align: top; color: #8cdcff; }
-th { color: #b6ecff; }
-tr.ok td:nth-child(2) { color: #7dffc8; }
-tr.warn td:nth-child(2) { color: #ffe08a; }
-tr.fail td:nth-child(2) { color: #ff9b9b; }
-ul { padding-left: 18px; }
-a { color: #b6ecff; }
-footer { padding: 16px 20px 28px; color: #8cdcff; text-align: center; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pete's Repair results</title>
+  <style>
+    :root {
+      --bg: #000000;
+      --panel: #041018;
+      --line: #1c6fa8;
+      --text: #8cdcff;
+      --strong: #c5efff;
+      --muted: #6eb6dc;
+      --ok: #7dffc8;
+      --warn: #ffe08a;
+      --fail: #ff9b9b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", Calibri, Arial, sans-serif;
+      line-height: 1.5;
+    }
+    header {
+      padding: 32px 24px 24px;
+      border-bottom: 1px solid var(--line);
+      background: linear-gradient(180deg, #03141f 0%, #000000 100%);
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; }
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--muted);
+      font-size: 13px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+    h1 {
+      margin: 0 0 8px;
+      color: var(--strong);
+      font-size: 32px;
+      font-weight: 600;
+    }
+    .sub { margin: 0; color: var(--text); }
+    main { padding: 24px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+    .card, section {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+    .card { padding: 16px; }
+    .card .label {
+      color: var(--muted);
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    .card .value {
+      margin-top: 6px;
+      color: var(--strong);
+      font-size: 24px;
+      font-weight: 600;
+    }
+    section { margin-top: 18px; padding: 18px 18px 8px; }
+    h2 {
+      margin: 0 0 12px;
+      color: var(--strong);
+      font-size: 18px;
+      font-weight: 600;
+    }
+    dl.summary {
+      display: grid;
+      grid-template-columns: 180px 1fr;
+      gap: 8px 16px;
+      margin: 0 0 12px;
+    }
+    dl.summary dt { color: var(--muted); }
+    dl.summary dd { margin: 0; color: var(--text); }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+    th, td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid #12384f;
+      vertical-align: top;
+      color: var(--text);
+    }
+    th { color: var(--strong); font-weight: 600; }
+    tr.ok td:nth-child(2) { color: var(--ok); font-weight: 600; }
+    tr.warn td:nth-child(2) { color: var(--warn); font-weight: 600; }
+    tr.fail td:nth-child(2) { color: var(--fail); font-weight: 600; }
+    ul { margin: 0 0 12px; padding-left: 18px; }
+    li { margin: 0 0 6px; }
+    footer {
+      padding: 8px 24px 28px;
+      color: var(--muted);
+      text-align: center;
+    }
+    @media (max-width: 640px) {
+      h1 { font-size: 26px; }
+      dl.summary { grid-template-columns: 1fr; gap: 2px 0; }
+      dl.summary dd { margin-bottom: 8px; }
+    }
+  </style>
 </head>
 <body>
-<header>
-<pre class="ascii">$(ConvertTo-HtmlText ((Get-RepairAsciiArt) -join "`n"))</pre>
-<h1>Pete's Repair results</h1>
-<div class="sub">$(ConvertTo-HtmlText $script:Copyright) | Version $(ConvertTo-HtmlText $script:Version) | Mode $(ConvertTo-HtmlText $script:SelectedMode)</div>
-</header>
-<main>
-<div class="grid">
-<div class="card"><div class="label">Disk Cleanup</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.DiskCleanupBytes))</div></div>
-<div class="card"><div class="label">Direct deletes</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.DirectDeleteBytes))</div></div>
-<div class="card"><div class="label">Total cleaned</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $totalCleaned))</div></div>
-<div class="card"><div class="label">Updates found</div><div class="value">$($script:Stats.UpdatesFound)</div></div>
-<div class="card"><div class="label">Updates downloaded</div><div class="value">$($script:Stats.UpdatesDownloaded)</div></div>
-<div class="card"><div class="label">Updates installed</div><div class="value">$($script:Stats.UpdatesInstalled)</div></div>
-</div>
-<section>
-<h2>Run summary</h2>
-<p>Computer: $(ConvertTo-HtmlText $env:COMPUTERNAME)<br>
-Windows: $(ConvertTo-HtmlText $script:Stats.WindowsCaption) ($(ConvertTo-HtmlText $script:Stats.WindowsVersion))<br>
-Free space before: $(ConvertTo-HtmlText (Format-ByteSize $script:FreeBytesBefore))<br>
-Free space after: $(ConvertTo-HtmlText (Format-ByteSize $freeAfter))<br>
-Elapsed: $(ConvertTo-HtmlText $elapsed.ToString())<br>
-Pending restart: $(ConvertTo-HtmlText $pendingText)<br>
-Disk health: $(ConvertTo-HtmlText $diskText)<br>
-Profiles: $(ConvertTo-HtmlText $profileList)<br>
-Browsers: $(ConvertTo-HtmlText $browserList)<br>
-Log: $(ConvertTo-HtmlText $script:LogFile)</p>
-</section>
-<section>
-<h2>Cleanup by profile</h2>
-<table><thead><tr><th>Profile</th><th>Cleaned</th></tr></thead><tbody>
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">Pete's Repair</p>
+      <h1>Results</h1>
+      <p class="sub">$(ConvertTo-HtmlText $script:Copyright) · Version $(ConvertTo-HtmlText $script:Version) · Mode $(ConvertTo-HtmlText $script:SelectedMode)</p>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="grid">
+      <div class="card"><div class="label">Disk Cleanup</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.DiskCleanupBytes))</div></div>
+      <div class="card"><div class="label">Direct deletes</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $script:Stats.DirectDeleteBytes))</div></div>
+      <div class="card"><div class="label">Total cleaned</div><div class="value">$(ConvertTo-HtmlText (Format-ByteSize $totalCleaned))</div></div>
+      <div class="card"><div class="label">Updates found</div><div class="value">$($script:Stats.UpdatesFound)</div></div>
+      <div class="card"><div class="label">Updates downloaded</div><div class="value">$($script:Stats.UpdatesDownloaded)</div></div>
+      <div class="card"><div class="label">Updates installed</div><div class="value">$($script:Stats.UpdatesInstalled)</div></div>
+    </div>
+    <section>
+      <h2>Run summary</h2>
+      <dl class="summary">
+        <dt>Computer</dt><dd>$(ConvertTo-HtmlText $env:COMPUTERNAME)</dd>
+        <dt>Windows</dt><dd>$(ConvertTo-HtmlText $script:Stats.WindowsCaption) ($(ConvertTo-HtmlText $script:Stats.WindowsVersion))</dd>
+        <dt>Free space before</dt><dd>$(ConvertTo-HtmlText (Format-ByteSize $script:FreeBytesBefore))</dd>
+        <dt>Free space after</dt><dd>$(ConvertTo-HtmlText (Format-ByteSize $freeAfter))</dd>
+        <dt>Elapsed</dt><dd>$(ConvertTo-HtmlText $elapsed.ToString())</dd>
+        <dt>Pending restart</dt><dd>$(ConvertTo-HtmlText $pendingText)</dd>
+        <dt>Disk health</dt><dd>$(ConvertTo-HtmlText $diskText)</dd>
+        <dt>Profiles</dt><dd>$(ConvertTo-HtmlText $profileList)</dd>
+        <dt>Browsers</dt><dd>$(ConvertTo-HtmlText $browserList)</dd>
+        <dt>Log</dt><dd>$(ConvertTo-HtmlText $script:LogFile)</dd>
+      </dl>
+    </section>
+    <section>
+      <h2>Cleanup by profile</h2>
+      <table>
+        <thead><tr><th>Profile</th><th>Cleaned</th></tr></thead>
+        <tbody>
 $($profileRows.ToString())
-</tbody></table>
-</section>
-<section>
-<h2>Steps</h2>
-<table><thead><tr><th>Step</th><th>Status</th><th>Detail</th><th>Time</th></tr></thead><tbody>
+        </tbody>
+      </table>
+    </section>
+    <section>
+      <h2>Steps</h2>
+      <table>
+        <thead><tr><th>Step</th><th>Status</th><th>Detail</th><th>Time</th></tr></thead>
+        <tbody>
 $($stepRows.ToString())
-</tbody></table>
-</section>
-<section>
-<h2>Windows updates</h2>
-<p>Found $($script:Stats.UpdatesFound), downloaded $($script:Stats.UpdatesDownloaded), installed $($script:Stats.UpdatesInstalled), failed $($script:Stats.UpdatesFailed).</p>
-<ul>
+        </tbody>
+      </table>
+    </section>
+    <section>
+      <h2>Windows updates</h2>
+      <p>Found $($script:Stats.UpdatesFound), downloaded $($script:Stats.UpdatesDownloaded), installed $($script:Stats.UpdatesInstalled), failed $($script:Stats.UpdatesFailed).</p>
+      <ul>
 $($updateRows.ToString())
-</ul>
-</section>
-<section>
-<h2>Locked items</h2>
-<ul>
+      </ul>
+    </section>
+    <section>
+      <h2>Locked items</h2>
+      <ul>
 $($lockedRows.ToString())
-</ul>
-</section>
-<section>
-<h2>Errors</h2>
-<ul>
+      </ul>
+    </section>
+    <section>
+      <h2>Errors</h2>
+      <ul>
 $($errorRows.ToString())
-</ul>
-</section>
-<section>
-<h2>Recent events</h2>
-<ul>
+      </ul>
+    </section>
+    <section>
+      <h2>Recent events</h2>
+      <ul>
 $($eventRows.ToString())
-</ul>
-</section>
-</main>
-<footer>$(ConvertTo-HtmlText $script:Copyright)</footer>
+      </ul>
+    </section>
+  </main>
+  <footer>$(ConvertTo-HtmlText $script:Copyright)</footer>
 </body>
 </html>
 "@
