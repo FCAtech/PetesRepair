@@ -7,12 +7,12 @@
     Copyright (c) 2026 Harold Neel
 
     Pete's Repair cleans and repairs a Windows PC. It elevates itself, runs the
-    selected mode, writes a detailed log and a colorful results.html report, and
-    schedules that report to open the next time the user logs on.
+    selected mode, writes a detailed log and a Matrix-themed results.html report,
+    and schedules that report to open the next time the user logs on.
 
-    With no mode switch, a colorful menu asks for the mode and any setting that
-    was not passed as a switch. A mode switch skips the menu and uses defaults
-    for settings that were not passed.
+    With no mode switch, a blue-on-black menu asks for the mode and any setting
+    that was not passed as a switch. A mode switch skips the menu and uses
+    defaults for settings that were not passed.
 
     Modes:
         Repair   Disk Cleanup, print spooler, Windows Update cache, DISM, SFC
@@ -200,6 +200,10 @@ $script:ReportWritten = $false
 $script:DesktopHtml = $null
 $script:DesktopLog = $null
 $script:MenuDriven = $false
+$script:ThemeSaved = $false
+$script:OriginalForegroundColor = $null
+$script:OriginalBackgroundColor = $null
+$script:OriginalWindowTitle = $null
 
 # Measured cleanup totals used by the log and the HTML report.
 $script:Stats = @{
@@ -272,7 +276,7 @@ function Write-RepairLog {
         'ERROR' { Write-Host $line -ForegroundColor Red }
         'WARN'  { Write-Host $line -ForegroundColor Yellow }
         'STEP'  { Write-Host $line -ForegroundColor Cyan }
-        default { Write-Host $line }
+        default { Write-Host $line -ForegroundColor Cyan }
     }
 }
 
@@ -334,7 +338,7 @@ function Show-RepairHelp {
 Pete's Repair $($script:Version)
 $($script:Copyright)
 
-Run with no mode switch to use the colorful menu.
+Run with no mode switch to use the blue-on-black menu.
 Pass a mode switch to skip the menu.
 
   -Help                         Show this help and exit. -? also shows help.
@@ -373,7 +377,7 @@ Examples:
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Full
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Toolkit -KeepScript -SkipReboot
 "@
-    Write-Host $helpText
+    Write-Host $helpText -ForegroundColor Cyan
 }
 
 # Rebuild the original switches so the elevated copy runs with the same settings.
@@ -414,10 +418,12 @@ function Request-Elevation {
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     try {
         $process = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList (Get-RelaunchArgumentList) -Wait -PassThru
+        Restore-RepairTheme
         exit $process.ExitCode
     }
     catch {
-        Write-Host 'Windows did not grant administrator rights. The repair did not run.'
+        Write-Host 'Windows did not grant administrator rights. The repair did not run.' -ForegroundColor Cyan
+        Restore-RepairTheme
         exit 3
     }
 }
@@ -513,18 +519,96 @@ function Initialize-RepairLogging {
     Write-RepairLog -Message ("Command line switches: {0}" -f (($PSBoundParameters.Keys | Sort-Object) -join ', '))
 }
 
-# Show the copyright banner and pause so it can be read.
+# Switch the console to a black background and high-visibility blue text.
+function Initialize-RepairTheme {
+    if ($script:ThemeSaved) {
+        return
+    }
+
+    try {
+        $raw = $Host.UI.RawUI
+        $script:OriginalForegroundColor = $raw.ForegroundColor
+        $script:OriginalBackgroundColor = $raw.BackgroundColor
+        try { $script:OriginalWindowTitle = $raw.WindowTitle } catch { $script:OriginalWindowTitle = $null }
+        $raw.BackgroundColor = 'Black'
+        $raw.ForegroundColor = 'Cyan'
+        try { $raw.WindowTitle = "Pete's Repair" } catch { }
+        $script:ThemeSaved = $true
+        Clear-Host
+    }
+    catch {
+        $script:ThemeSaved = $false
+    }
+}
+
+# Put the console colors back when this window is reused.
+function Restore-RepairTheme {
+    if (-not $script:ThemeSaved) {
+        return
+    }
+
+    try {
+        $raw = $Host.UI.RawUI
+        if ($null -ne $script:OriginalBackgroundColor) {
+            $raw.BackgroundColor = $script:OriginalBackgroundColor
+        }
+        if ($null -ne $script:OriginalForegroundColor) {
+            $raw.ForegroundColor = $script:OriginalForegroundColor
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$script:OriginalWindowTitle)) {
+            try { $raw.WindowTitle = $script:OriginalWindowTitle } catch { }
+        }
+    }
+    catch {
+    }
+
+    $script:ThemeSaved = $false
+}
+
+# ASCII art of a 1980s PC on the fritz, with PetesRepair.ps1 around it.
+function Get-RepairAsciiArt {
+    $art = @'
+     . : 1 0 1 : .      P E T E ' S   R E P A I R      . : 0 1 0 : .
+    PetesRepair.ps1                                        PetesRepair.ps1
+
+    +--------------------------------------------------------------------+
+    |   .------------------------------------------------------------.   |
+    |   |                                                            |   |
+    |   | C:\> _                                                     |   |
+    |   | BAD COMMAND OR FILE NAME                                   |   |
+    |   | GENERAL FAILURE READING DRIVE C                            |   |
+    |   | :: * ::    NO SIGNAL    :: * ::     * static *             |   |
+    |   | ////  flicker  ////         screen tearing                 |   |
+    |   |                                                            |   |
+    |   '------------------------------------------------------------'   |
+    |       (o)                                           [ POWER ]      |
+    +--------------------------------------------------------------------+
+    +--------------------------------------------------------------------+
+    |   [####]  5.25in floppy      1984 PC      PETE'S REPAIR   [||||]   |
+    +--------------------------------------------------------------------+
+    +--------------------------------------------------------------------+
+    |  QWERTY   [][][][][][][][][][][][][][][]    ENTER     SPACE        |
+    +____________________________________________________________________+
+
+    PetesRepair.ps1     cleanup   DISM   SFC   chkdsk      PetesRepair.ps1
+'@
+    return @($art -split '\r?\n')
+}
+
+# Show the Matrix banner and pause so it can be read.
 function Show-RepairBanner {
     Write-Host ''
-    Write-Host '============================================================' -ForegroundColor Cyan
-    Write-Host ("  PETE'S REPAIR  {0}" -f $script:Version) -ForegroundColor White
-    Write-Host ("  {0}" -f $script:Copyright) -ForegroundColor Yellow
-    Write-Host '============================================================' -ForegroundColor Cyan
+    foreach ($line in (Get-RepairAsciiArt)) {
+        Write-Host $line -ForegroundColor Cyan
+    }
+    Write-Host ''
+    Write-Host ("  PETE'S REPAIR  {0}" -f $script:Version) -ForegroundColor Cyan
+    Write-Host ("  {0}" -f $script:Copyright) -ForegroundColor Cyan
     Write-Host ''
 
     $seconds = [int]$script:Settings.StartupPauseSeconds
     if ($seconds -gt 0) {
-        Write-Host ("Starting in {0} seconds..." -f $seconds) -ForegroundColor DarkCyan
+        Write-Host ("Starting in {0} seconds..." -f $seconds) -ForegroundColor Cyan
         Start-Sleep -Seconds $seconds
     }
 }
@@ -589,7 +673,7 @@ function Edit-RepairSettings {
     }
 }
 
-# Use -Repair, -Full, or -Toolkit when present. Otherwise show the colorful menu.
+# Use -Repair, -Full, or -Toolkit when present. Otherwise show the blue-on-black menu.
 function Select-RepairMode {
     $chosen = @()
     if ($Repair) { $chosen += 'Repair' }
@@ -608,19 +692,19 @@ function Select-RepairMode {
 
     $script:MenuDriven = $true
     Write-Host ''
-    Write-Host '  Choose a mode' -ForegroundColor White
-    Write-Host '  1  Repair    ' -NoNewline -ForegroundColor Green
-    Write-Host 'Disk cleanup, print spooler, Windows Update, DISM, and SFC' -ForegroundColor Gray
-    Write-Host '  2  Full      ' -NoNewline -ForegroundColor Yellow
-    Write-Host 'Repair, plus every profile cache and browser cache' -ForegroundColor Gray
-    Write-Host '  3  Toolkit   ' -NoNewline -ForegroundColor Magenta
-    Write-Host 'Full, plus component store, network, WMI, Store, Search, policy, and sign-in data' -ForegroundColor Gray
+    Write-Host '  Choose a mode' -ForegroundColor Cyan
+    Write-Host '  1  Repair    ' -NoNewline -ForegroundColor Cyan
+    Write-Host 'Disk cleanup, print spooler, Windows Update, DISM, and SFC' -ForegroundColor Cyan
+    Write-Host '  2  Full      ' -NoNewline -ForegroundColor Cyan
+    Write-Host 'Repair, plus every profile cache and browser cache' -ForegroundColor Cyan
+    Write-Host '  3  Toolkit   ' -NoNewline -ForegroundColor Cyan
+    Write-Host 'Full, plus component store, network, WMI, Store, Search, policy, and sign-in data' -ForegroundColor Cyan
     Write-Host '  H  Help      ' -NoNewline -ForegroundColor Cyan
-    Write-Host 'Show every switch' -ForegroundColor Gray
-    Write-Host '  Q  Quit' -ForegroundColor Red
+    Write-Host 'Show every switch' -ForegroundColor Cyan
+    Write-Host '  Q  Quit' -ForegroundColor Cyan
     Write-Host ''
-    Write-Host '  Settings that were not passed as switches can be changed after the mode is chosen.' -ForegroundColor DarkCyan
-    Write-Host '  The HTML report is scheduled to open at the next logon.' -ForegroundColor DarkCyan
+    Write-Host '  Settings that were not passed as switches can be changed after the mode is chosen.' -ForegroundColor Cyan
+    Write-Host '  The HTML report is scheduled to open at the next logon.' -ForegroundColor Cyan
     Write-Host ''
 
     while ($true) {
@@ -631,7 +715,8 @@ function Select-RepairMode {
             '^(3|Toolkit)$' { $script:SelectedMode = 'Toolkit'; break }
             '^(H|Help|\?)$' { Show-RepairHelp; continue }
             '^(Q|Quit)$'    {
-                Write-Host 'Cancelled. The script was left in place.' -ForegroundColor Yellow
+                Write-Host 'Cancelled. The script was left in place.' -ForegroundColor Cyan
+                Restore-RepairTheme
                 exit 2
             }
             default { Write-Host 'Enter 1, 2, 3, H, or Q.' -ForegroundColor Yellow; continue }
@@ -1833,7 +1918,7 @@ function ConvertTo-HtmlText {
     return [System.Net.WebUtility]::HtmlEncode($Text)
 }
 
-# Build the colorful HTML report.
+# Build the Matrix-themed HTML report.
 function New-ResultsHtml {
     $freeAfter = Get-SystemDriveFreeBytes
     $script:FreeBytesAfter = $freeAfter
@@ -1920,29 +2005,33 @@ function New-ResultsHtml {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pete's Repair results</title>
 <style>
-body { margin: 0; font-family: Segoe UI, Arial, sans-serif; background: #0f172a; color: #e2e8f0; }
-header { padding: 28px 20px; background: linear-gradient(135deg, #1d4ed8, #0f766e); }
-h1 { margin: 0 0 6px; font-size: 28px; }
-.sub { color: #dbeafe; }
+body { margin: 0; font-family: Consolas, "Lucida Console", "Courier New", monospace; background: #000000; color: #8cdcff; }
+header { padding: 22px 20px 18px; background: #000000; border-bottom: 1px solid #1e7fbf; }
+h1 { margin: 12px 0 6px; font-size: 28px; color: #b6ecff; font-weight: normal; }
+.sub { color: #8cdcff; }
+pre.ascii { margin: 0; color: #8cdcff; font-size: clamp(7px, 1.85vw, 15px); line-height: 1.15; text-shadow: 0 0 8px rgba(90, 200, 255, 0.55); overflow-x: auto; }
+@media (max-width: 820px) { header { padding: 12px 8px; } pre.ascii { font-size: 8px; } }
 main { padding: 20px; max-width: 1100px; margin: 0 auto; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-.card { background: #1e293b; border-radius: 12px; padding: 14px; box-shadow: 0 8px 20px rgba(0,0,0,.25); }
-.card .label { color: #93c5fd; font-size: 13px; }
-.card .value { font-size: 22px; margin-top: 6px; }
-section { margin-top: 22px; background: #1e293b; border-radius: 12px; padding: 16px; }
-h2 { margin-top: 0; color: #67e8f9; font-size: 18px; }
+.card { background: #000000; border: 1px solid #1e7fbf; border-radius: 8px; padding: 14px; }
+.card .label { color: #8cdcff; font-size: 13px; }
+.card .value { font-size: 22px; margin-top: 6px; color: #b6ecff; }
+section { margin-top: 22px; background: #000000; border: 1px solid #1e7fbf; border-radius: 8px; padding: 16px; }
+h2 { margin-top: 0; color: #b6ecff; font-size: 18px; font-weight: normal; }
 table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 8px; border-bottom: 1px solid #334155; vertical-align: top; }
-th { color: #fde68a; }
-tr.ok td:nth-child(2) { color: #86efac; }
-tr.warn td:nth-child(2) { color: #fcd34d; }
-tr.fail td:nth-child(2) { color: #fca5a5; }
+th, td { text-align: left; padding: 8px; border-bottom: 1px solid #14527a; vertical-align: top; color: #8cdcff; }
+th { color: #b6ecff; }
+tr.ok td:nth-child(2) { color: #7dffc8; }
+tr.warn td:nth-child(2) { color: #ffe08a; }
+tr.fail td:nth-child(2) { color: #ff9b9b; }
 ul { padding-left: 18px; }
-footer { padding: 16px 20px 28px; color: #94a3b8; text-align: center; }
+a { color: #b6ecff; }
+footer { padding: 16px 20px 28px; color: #8cdcff; text-align: center; }
 </style>
 </head>
 <body>
 <header>
+<pre class="ascii">$(ConvertTo-HtmlText ((Get-RepairAsciiArt) -join "`n"))</pre>
 <h1>Pete's Repair results</h1>
 <div class="sub">$(ConvertTo-HtmlText $script:Copyright) | Version $(ConvertTo-HtmlText $script:Version) | Mode $(ConvertTo-HtmlText $script:SelectedMode)</div>
 </header>
@@ -2419,13 +2508,17 @@ function Invoke-ToolkitExtras {
 # --- main ---
 # Help can run without administrator rights. Every repair run elevates first.
 
+Initialize-RepairTheme
+
 if ($Help) {
     Show-RepairHelp
+    Restore-RepairTheme
     exit 0
 }
 
 if ($env:OS -ne 'Windows_NT') {
-    Write-Host 'This script runs on Windows in Windows PowerShell 5.1.'
+    Write-Host 'This script runs on Windows in Windows PowerShell 5.1.' -ForegroundColor Cyan
+    Restore-RepairTheme
     exit 1
 }
 
@@ -2493,4 +2586,5 @@ finally {
     if ($script:TranscriptStarted) {
         try { Stop-Transcript | Out-Null } catch { }
     }
+    Restore-RepairTheme
 }

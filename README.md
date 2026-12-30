@@ -2,7 +2,7 @@
 
 Copyright (c) 2026 Harold Neel
 
-Pete's Repair is one Windows PowerShell 5.1 script, `PetesRepair.ps1`. It cleans and repairs a Windows PC, writes a detailed log and `results.html`, and schedules that report to open the next time the user logs on. A completed run then schedules the disk check, restarts, and deletes the script unless a switch says otherwise.
+Pete's Repair is one Windows PowerShell 5.1 script, `PetesRepair.ps1`. It cleans and repairs a Windows PC, writes a detailed log and a black-and-blue `results.html` report, and schedules that report to open the next time the user logs on. A completed run then schedules the disk check, restarts, and deletes the script unless a switch says otherwise.
 
 Copy the script before you run it.
 
@@ -14,7 +14,7 @@ Start the script from PowerShell. Windows often opens a `.ps1` file in an editor
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1
 ```
 
-With no mode switch, the script shows a colorful menu. The menu can also change settings that were not passed as switches. Pass a mode switch to skip the menu:
+With no mode switch, the script shows a black-and-blue Matrix menu under an ASCII banner of a 1980s computer on the fritz. The menu can also change settings that were not passed as switches. Pass a mode switch to skip the menu:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Full
