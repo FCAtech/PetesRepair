@@ -2,9 +2,9 @@
 
 Copyright (c) 2026 Harold Neel
 
-Pete's Repair is one Windows PowerShell 5.1 script, `PetesRepair.ps1`. It cleans and repairs a Windows PC, then schedules `chkdsk /f /r`, restarts in 15 seconds, and deletes the script. Logs and reports stay in `C:\ProgramData\PetesRepair`.
+Pete's Repair is one Windows PowerShell 5.1 script, `PetesRepair.ps1`. It cleans and repairs a Windows PC, writes a detailed log and `results.html`, and schedules that report to open the next time the user logs on. A completed run then schedules the disk check, restarts, and deletes the script unless a switch says otherwise.
 
-WSL is not required. Copy the script before you run it, because a completed run deletes it.
+Copy the script before you run it.
 
 ## Run it
 
@@ -14,34 +14,43 @@ Start the script from PowerShell. Windows often opens a `.ps1` file in an editor
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1
 ```
 
-With no mode switch, the script shows the menu. Pass one mode switch to skip the menu:
+With no mode switch, the script shows a colorful menu. The menu can also change settings that were not passed as switches. Pass a mode switch to skip the menu:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Repair
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Full
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Toolkit
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PetesRepair.ps1 -Help
 ```
 
-If the script is not already elevated, it relaunches itself as administrator. The script does not ask for confirmation first. Windows shows the UAC prompt when the current process is not elevated.
+If the script is not already elevated, it relaunches itself as administrator. Windows shows the UAC prompt when the current process is not elevated.
 
 ## Modes
 
 | Mode | What it does |
 | --- | --- |
 | Repair | Disk Cleanup, print spooler cleanup, Windows Update cache reset, DISM, and SFC |
-| Full | Repair, plus caches for every profile, browser caches, and a diagnostics report |
+| Full | Repair, plus caches for every profile and browser caches |
 | Toolkit | Full, plus component-store cleanup, network reset, WMI check, Store app repair, Search rebuild, Group Policy refresh, and browser cookie and session removal |
 
-Optional switches:
+Every mode can also search, download, and install Windows updates, and every mode writes the HTML report.
 
-- `-ClearSignInData` removes cookies and saved sessions outside Toolkit.
-- `-ResetBase` runs DISM `/ResetBase`. This prevents uninstalling updates that are already installed.
-- `-WhatIf` shows the planned actions and leaves the script, the disk check, and the restart unchanged.
+## Results
 
-## Where results are kept
+- Desktop report: `results.html`
+- Desktop log: `PetesRepair-log.txt`
+- Saved copies: `C:\ProgramData\PetesRepair\Reports`
+- Run logs: `C:\ProgramData\PetesRepair\Logs`
 
-- Logs: `C:\ProgramData\PetesRepair\Logs`
-- Reports: `C:\ProgramData\PetesRepair\Reports`
-- Startup scan helper: `C:\ProgramData\PetesRepair\Start-WindowsUpdateScan.ps1`
+The report includes Disk Cleanup space, direct-delete space, cleanup by profile, total space cleaned, Windows updates found, downloaded, and installed, step results, locked files, and errors. A scheduled task named `Pete's Repair - Open Results` opens the desktop report at the next logon.
 
-The startup scan task is named `Pete's Repair - Check for Windows Updates at Startup`. It stays registered after the script deletes itself.
+## Switches
+
+Run `-Help` for the full list. The main switches are:
+
+- `-Repair`, `-Full`, `-Toolkit`
+- `-LogDirectory`, `-ReportDirectory`, `-DesktopDirectory`, `-ResultsFileName`
+- `-StartupPauseSeconds`, `-RebootDelaySeconds`
+- `-SkipReboot`, `-SkipChkdsk`, `-ChkdskFixOnly`, `-KeepScript`
+- `-SkipRestorePoint`, `-SkipDiskCleanup`, `-SkipSpooler`, `-SkipUpdateReset`, `-SkipDism`, `-SkipSfc`
+- `-SkipProfileCleanup`, `-SkipBrowserCache`, `-SkipWindowsUpdate`, `-IncludeDriverUpdates`
+- `-SkipUpdateScanTask`, `-SkipOpenReportOnLogon`, `-SkipOldUpdateFolderRemoval`
+- `-ClearSignInData`, `-ResetBase`, `-WhatIf`
